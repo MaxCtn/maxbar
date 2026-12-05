@@ -28,6 +28,8 @@ pub struct Config {
     pub hide_windows_taskbar: bool,
     /// Les épingles de la barre Windows ont déjà été importées (une seule fois).
     pub windows_pins_imported: bool,
+    /// Import complet fait (registre Taskband : apps du Store comprises, dans l'ordre de Windows).
+    pub taskband_imported: bool,
     /// La touche Windows ouvre le lanceur de maxbar à la place du menu Démarrer.
     pub win_key: bool,
     /// Recherche web du lanceur : la requête est ajoutée à la fin de l'adresse.
@@ -50,6 +52,7 @@ impl Default for Config {
             tray: true,
             hide_windows_taskbar: true,
             windows_pins_imported: false,
+            taskband_imported: false,
             win_key: true,
             search_url: "https://www.google.com/search?q=".into(),
         }
@@ -79,29 +82,6 @@ fn default_pins() -> Vec<String> {
     pins
 }
 
-/// Raccourcis épinglés à la barre des tâches Windows.
-pub fn windows_pins() -> Vec<String> {
-    let dir = std::env::var("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
-    let mut pins: Vec<String> = std::fs::read_dir(dir)
-        .map(|it| {
-            it.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
-                .map(|p| p.to_string_lossy().to_string())
-                .collect()
-        })
-        .unwrap_or_default();
-    // L'explorateur de fichiers en premier, comme sur la barre Windows.
-    pins.sort_by_key(|p| {
-        let name = Path::new(p).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-        (!name.contains("explor"), name)
-    });
-    pins
-}
-
 pub fn path() -> PathBuf {
     let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("."));
     base.join("maxbar").join("config.json")
@@ -123,12 +103,16 @@ pub fn load() -> Config {
     };
     c.height = c.height.clamp(28, 96);
     c.opacity = c.opacity.clamp(0.0, 1.0);
-    if !c.windows_pins_imported {
-        let pins = windows_pins();
+    if !c.taskband_imported {
+        // Premier lancement : les épingles par défaut sont remplacées. Sinon on garde celles ajoutées
+        // depuis (ex. Spotify), à la suite de celles de Windows.
+        let kept = if c.windows_pins_imported { c.pinned.clone() } else { Vec::new() };
+        let pins = crate::pins::merge(&kept);
         if !pins.is_empty() {
             c.pinned = pins;
         }
         c.windows_pins_imported = true;
+        c.taskband_imported = true;
     }
     save(&c);
     c

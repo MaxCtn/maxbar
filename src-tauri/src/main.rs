@@ -8,7 +8,9 @@ mod icons;
 mod keyboard;
 mod launcher;
 mod media;
+mod minrect;
 mod network;
+mod pins;
 mod quick;
 mod stats;
 mod sys;
@@ -95,6 +97,12 @@ fn media_control(action: String) {
 #[tauri::command]
 fn set_shapes(shapes: Vec<appbar::Shape>) {
     appbar::set_shapes(shapes);
+}
+
+/// Position des boutons d'apps : point de départ de l'animation de réduction des fenêtres.
+#[tauri::command]
+fn set_dock_rects(buttons: Vec<minrect::Button>) {
+    minrect::set_buttons(buttons);
 }
 
 #[tauri::command]
@@ -225,6 +233,7 @@ fn sync_tray(app: &AppHandle) {
 fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "quit" => {
+            minrect::stop();
             appbar::remove();
             app.exit(0);
         }
@@ -239,12 +248,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         "remove-taskbar" => update_config(app, |c| c.hide_windows_taskbar = !c.hide_windows_taskbar),
         "win-key" => update_config(app, |c| c.win_key = !c.win_key),
-        "import-pins" => update_config(app, |c| {
-            let pins = config::windows_pins();
-            if !pins.is_empty() {
-                c.pinned = pins;
-            }
-        }),
+        "import-pins" => update_config(app, |c| c.pinned = pins::merge(&c.pinned)),
         "autostart" => {
             sys::set_autostart(!sys::autostart_enabled());
             sync_tray(app);
@@ -357,6 +361,12 @@ fn main() {
     if !sys::single_instance() {
         return;
     }
+    sys::boost_startup();
+    // Raccourcis et éléments du shell (import des épingles) : COM requis avant de lire la configuration.
+    unsafe {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
     // Ne jamais laisser une bande d'écran réservée (ni la barre Windows cachée) si l'app plante.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -374,6 +384,7 @@ fn main() {
             launch,
             media_control,
             set_shapes,
+            set_dock_rects,
             tray_click,
             volume,
             audio_mixer,
@@ -420,7 +431,13 @@ fn main() {
             }
             build_tray(app)?;
             app.on_menu_event(|app, event| on_menu(app, event.id().as_ref()));
+            let tray_handle = handle.clone();
+            sys::init_autostart(move || {
+                let app = tray_handle.clone();
+                let _ = tray_handle.run_on_main_thread(move || sync_tray(&app));
+            });
             tasks::start(handle.clone());
+            minrect::start();
             media::start(handle.clone());
             stats::start(handle.clone());
             audio::start(handle.clone());
@@ -444,6 +461,7 @@ fn main() {
         .expect("maxbar : démarrage impossible")
         .run(|_, event| {
             if let tauri::RunEvent::Exit = event {
+                minrect::stop();
                 appbar::remove();
             }
         });

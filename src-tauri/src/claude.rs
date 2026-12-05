@@ -1,9 +1,15 @@
-//! Utilisation de Claude Code : quota 5 h / 7 j (écrit par la statusline de Claude Monitor
-//! dans ~/.claude/monitor/quota.json), historique pour les deltas, sessions actives.
+//! Utilisation de Claude Code : quota 5 h / 7 j, historique pour les deltas, sessions actives.
+//!
+//! Deux sources pour le quota, la plus récente gagne :
+//! - ~/.claude/monitor/quota.json, écrit par la status line (sessions en terminal seulement) ;
+//! - l'API d'usage d'Anthropic, interrogée avec le jeton de Claude Code (~/.claude/.credentials.json).
+//!   Le jeton est seulement lu : maxbar ne le renouvelle pas et ne l'écrit nulle part.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -13,8 +19,12 @@ use tauri::AppHandle;
 use crate::publish;
 
 const ACTIVE_SECS: u64 = 120;
-/// Historique conservé : de quoi calculer la conso du jour et de la dernière fenêtre de 5 h.
-const KEEP_SECS: i64 = 26 * 3600;
+/// Historique conservé : toute la fenêtre de 7 jours (conso de la semaine, jour par jour).
+const KEEP_SECS: i64 = 8 * 86_400;
+/// Au-delà, le détail fin ne sert plus (deltas 15 min / 1 h, courbe de la fenêtre de 5 h).
+const FINE_SECS: i64 = 26 * 3600;
+/// Pas des points anciens.
+const COARSE_STEP_SECS: i64 = 1800;
 /// Valeur inchangée : un point toutes les 5 min suffit pour la courbe.
 const IDLE_POINT_SECS: i64 = 300;
 
@@ -38,6 +48,142 @@ struct Claude {
     sessions: Vec<Session>,
     /// [horodatage, % 5 h, % 7 j]
     history: Vec<[f64; 3]>,
+    /// État de la lecture par l'API : "ok", "expired" (jeton périmé), "none" (pas de jeton), "error".
+    auth: &'static str,
+}
+
+const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+const API_EVERY_SECS: i64 = 60;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+/// Ping de renouvellement : dès qu'il reste moins de 5 min au jeton.
+const PING_BEFORE_SECS: i64 = 300;
+const PING_EVERY_SECS: i64 = 1800;
+
+/// (% utilisé, remise à zéro) pour la fenêtre de 5 h puis celle de 7 j.
+type Windows = [(f64, Option<i64>); 2];
+
+/// Dernière réponse de l'API d'usage.
+#[derive(Default)]
+struct Api {
+    next: i64,
+    state: &'static str,
+    /// Horodatage de la réponse et son contenu.
+    last: Option<(f64, Windows)>,
+    /// Pas de nouveau ping avant cette date.
+    next_ping: i64,
+}
+
+impl Api {
+    fn poll(&mut self) {
+        if now() < self.next {
+            return;
+        }
+        self.next = now() + API_EVERY_SECS;
+        let Some((token, expires)) = credentials() else {
+            self.state = "none";
+            return;
+        };
+        if expires <= now() + PING_BEFORE_SECS {
+            self.ping();
+        }
+        if expires <= now() + 30 {
+            self.state = "expired";
+            return;
+        }
+        match fetch(&token) {
+            Some(windows) => {
+                self.last = Some((now() as f64, windows));
+                self.state = "ok";
+            }
+            None => self.state = "error",
+        }
+    }
+
+    /// Le jeton dure environ 8 h et seul Claude Code le renouvelle. Quand il arrive à échéance, on lance
+    /// un échange minimal avec Claude Code, caché et en priorité basse : c'est lui qui renouvelle et
+    /// réécrit le jeton, maxbar n'y touche pas. Jamais pendant un plein écran (jeu), une fois par
+    /// demi-heure au plus.
+    fn ping(&mut self) {
+        if now() < self.next_ping || crate::appbar::fullscreen_active() {
+            return;
+        }
+        self.next_ping = now() + PING_EVERY_SECS;
+        let child = Command::new("claude")
+            .args(["-p", "ok", "--model", "haiku", "--strict-mcp-config", "--no-session-persistence"])
+            .args(["--disable-slash-commands", "--tools", ""])
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS)
+            .spawn();
+        if let Ok(mut child) = child {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
+/// Jeton d'accès de Claude Code et son expiration (secondes Unix).
+fn credentials() -> Option<(String, i64)> {
+    let text = std::fs::read_to_string(home().join(".credentials.json")).ok()?;
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let o = v.get("claudeAiOauth")?;
+    let token = o.get("accessToken")?.as_str()?;
+    // Le jeton part dans un fichier de configuration curl : on refuse tout caractère inattendu.
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~+/=".contains(&b)) {
+        return None;
+    }
+    Some((token.to_string(), o.get("expiresAt")?.as_f64()? as i64 / 1000))
+}
+
+/// Interroge l'API d'usage. Le jeton passe par l'entrée standard de curl, pas par sa ligne de commande
+/// (visible des autres programmes).
+fn fetch(token: &str) -> Option<Windows> {
+    let mut child = Command::new("curl.exe")
+        .args(["-sS", "--max-time", "10", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+    let config = format!(
+        "url = \"{USAGE_URL}\"\nheader = \"Authorization: Bearer {token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\n"
+    );
+    child.stdin.take()?.write_all(config.as_bytes()).ok()?;
+    let out = child.wait_with_output().ok()?;
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let window = |name: &str| {
+        let w = v.get(name)?;
+        let used = w.get("utilization").or_else(|| w.get("used_percentage"))?.as_f64()?;
+        let reset = w.get("resets_at").and_then(|r| r.as_i64().or_else(|| iso(r.as_str()?)));
+        Some((used, reset))
+    };
+    Some([window("five_hour")?, window("seven_day")?])
+}
+
+/// « 2026-12-05T23:00:00.123456+00:00 » -> secondes Unix.
+fn iso(s: &str) -> Option<i64> {
+    let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let (y, m, d, h, min, sec) = (n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?, n(17, 19)?);
+    // Jours depuis 1970 (algorithme de Howard Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let mut t = days * 86_400 + h * 3600 + min * 60 + sec;
+    let tail = s.get(19..).unwrap_or_default();
+    if let Some(i) = tail.rfind(['+', '-']) {
+        let sign = if tail[i..].starts_with('-') { -1 } else { 1 };
+        let hours = tail.get(i + 1..i + 3)?.parse::<i64>().ok()?;
+        let mins = tail.get(i + 4..i + 6).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+        t -= sign * (hours * 3600 + mins * 60);
+    }
+    Some(t)
 }
 
 fn home() -> PathBuf {
@@ -78,13 +224,15 @@ impl History {
         h
     }
 
-    /// Ne garde que les changements (plus un point par 5 min) sur 26 h, et réécrit le fichier.
+    /// Sur 26 h : les changements, plus un point par 5 min. Avant : un point par demi-heure, sur 8 jours.
+    /// Réécrit le fichier.
     fn compact(&mut self) {
-        let cutoff = now() - KEEP_SECS;
+        let (cutoff, fine) = (now() - KEEP_SECS, now() - FINE_SECS);
         let mut kept: Vec<(i64, f64, f64)> = Vec::with_capacity(self.rows.len());
         for &r in self.rows.iter().filter(|r| r.0 >= cutoff) {
             if let Some(&(t, a, b)) = kept.last() {
-                if a == r.1 && b == r.2 && r.0 - t < IDLE_POINT_SECS {
+                let gap = r.0 - t;
+                if (r.0 < fine && gap < COARSE_STEP_SECS) || (a == r.1 && b == r.2 && gap < IDLE_POINT_SECS) {
                     continue;
                 }
             }
@@ -116,8 +264,18 @@ impl History {
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut history = History::load();
+        let mut api = Api::default();
         loop {
             let mut snap = snapshot();
+            api.poll();
+            snap.auth = api.state;
+            if let Some((t, [five, week])) = api.last {
+                if t > snap.updated.unwrap_or(0.0) {
+                    snap.five_hour = Some(Window { used: five.0, resets_at: five.1 });
+                    snap.seven_day = Some(Window { used: week.0, resets_at: week.1 });
+                    snap.updated = Some(t);
+                }
+            }
             if let (Some(t), Some(f), Some(s)) = (snap.updated, &snap.five_hour, &snap.seven_day) {
                 history.push(t as i64, f.used, s.used);
             }
@@ -147,6 +305,7 @@ fn snapshot() -> Claude {
         updated: quota.as_ref().and_then(|q| q.get("_ts")).and_then(Value::as_f64),
         sessions: sessions(&root.join("projects")),
         history: Vec::new(),
+        auth: "",
     }
 }
 

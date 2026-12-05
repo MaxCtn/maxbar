@@ -124,7 +124,7 @@ Le fichier est `%APPDATA%\maxbar\config.json`. Après modification, choisis « R
 |---|---|---|
 | `edge` | `"top"` | `"top"` ou `"bottom"` |
 | `height` | `42` | Hauteur de la barre, en pixels logiques |
-| `pinned` | épingles Windows | Exécutables, raccourcis `.lnk` ou URL épinglés |
+| `pinned` | épingles Windows | Exécutables, raccourcis `.lnk`, URL ou `shell:AppsFolder\<AUMID>` (apps du Store) épinglés |
 | `opacity` | `0.72` | Opacité du fond (0 à 1) |
 | `weather_city` | `""` | Ville pour la météo ; vide = position approximative par IP |
 | `show_music`, `show_claude`, `show_system`, `show_weather` | `true` | Modules affichés |
@@ -165,6 +165,7 @@ src-tauri/src/
   media.rs     lecture en cours, par événements (GlobalSystemMediaTransportControls)
   tray.rs      hôte de la zone de notification
   tasks.rs     fenêtres ouvertes et épingles
+  pins.rs      import des épingles de la barre Windows (registre Taskband)
   audio.rs     volume, sorties, volume par application (Core Audio)
   keyboard.rs  dispositions du clavier
   stats.rs     CPU, RAM, GPU (PDH), réseau, batterie

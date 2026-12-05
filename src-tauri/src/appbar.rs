@@ -7,6 +7,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -22,15 +23,16 @@ use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn,
     HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, RGN_OR,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, SHAppBarMessage, SetWindowSubclass, ABE_BOTTOM, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS,
     ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE, ABN_POSCHANGED, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
-    RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
-    SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNOACTIVATE, WM_APP, WM_NCACTIVATE, WM_NCPAINT, WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    PostMessageW, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WM_APP, WM_NCACTIVATE, WM_NCPAINT, WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
@@ -54,6 +56,8 @@ const ZERO: RECT = RECT { left: 0, top: 0, right: 0, bottom: 0 };
 static BAND: Mutex<RECT> = Mutex::new(ZERO);
 static WIN: Mutex<RECT> = Mutex::new(ZERO);
 static EXTRA: Mutex<Vec<Shape>> = Mutex::new(Vec::new());
+/// Fenêtres maximisées déjà remises dans la zone de travail (une seule tentative par fenêtre).
+static REFLOWED: Mutex<Option<HashSet<isize>>> = Mutex::new(None);
 
 /// Rectangle arrondi en px CSS, relatif à la fenêtre (envoyé par l'interface).
 #[derive(Deserialize, Clone, Copy, PartialEq)]
@@ -152,6 +156,13 @@ fn reposition() {
     );
 }
 
+/// Rectangle en px CSS de la fenêtre -> pixels physiques écran.
+pub fn to_screen(x: f64, y: f64, w: f64, h: f64) -> RECT {
+    let (s, win) = (scale(), *WIN.lock().unwrap());
+    let px = |v: f64| (v * s).round() as i32;
+    RECT { left: win.left + px(x), top: win.top + px(y), right: win.left + px(x + w), bottom: win.top + px(y + h) }
+}
+
 pub fn place() {
     let r = *WIN.lock().unwrap();
     unsafe {
@@ -244,6 +255,10 @@ unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _i
         if EXPLORER.swap(current, Relaxed) != current {
             REGISTERED.store(false, Relaxed);
             reposition();
+            // Le nouvel Explorer ne sait pas non plus que sa barre doit rester cachée.
+            if TASKBAR_HIDDEN.load(Relaxed) {
+                set_taskbar_hidden(true);
+            }
         }
     }
     DefSubclassProc(h, msg, wp, lp)
@@ -267,12 +282,18 @@ pub fn check_fullscreen() {
         return;
     }
     enforce_taskbar();
+    watch_explorer(bar);
     unsafe {
         let fg = GetForegroundWindow();
         if fg == bar {
             GAME.store(false, Relaxed);
         }
         if fg.is_invalid() || fg == bar {
+            return;
+        }
+        // Fenêtre maximisée avant que la bande ne soit réservée : elle couvre tout l'écran comme un
+        // jeu, et cacherait la barre. On la remet dans la zone de travail au lieu de s'effacer.
+        if reflow_maximized(fg, bar) {
             return;
         }
         let full = is_fullscreen(fg, bar);
@@ -282,6 +303,55 @@ pub fn check_fullscreen() {
             let _ = ShowWindowAsync(bar, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
             set_webview_visible(!full);
         }
+    }
+}
+
+/// Explorer est apparu ou a redémarré sans qu'on reçoive son annonce (barre lancée avant lui à
+/// l'ouverture de session) : on rejoue l'annonce, traitée sur le thread de la fenêtre.
+fn watch_explorer(bar: HWND) {
+    let current = tray::explorer_tray().0 as isize;
+    let msg = TASKBAR_CREATED.load(Relaxed);
+    if current != 0 && msg != 0 && current != EXPLORER.load(Relaxed) {
+        unsafe {
+            let _ = PostMessageW(Some(bar), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Une fenêtre à barre de titre, maximisée, ne devrait jamais couvrir l'écran de la barre : la bande
+/// réservée l'en empêche. Si c'est le cas, elle a été maximisée avant la réservation. Vrai si on vient
+/// de la replacer.
+unsafe fn reflow_maximized(h: HWND, bar: HWND) -> bool {
+    let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+    if !IsZoomed(h).as_bool() || style & WS_CAPTION.0 != WS_CAPTION.0 || !is_fullscreen(h, bar) {
+        return false;
+    }
+    if !REFLOWED.lock().unwrap().get_or_insert_with(HashSet::new).insert(h.0 as isize) {
+        return false;
+    }
+    let _ = ShowWindowAsync(h, SW_RESTORE);
+    let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+    true
+}
+
+/// Remet à sa place une fenêtre déjà ouverte au lancement de la barre.
+pub fn settle(h: HWND) {
+    let bar = hwnd();
+    if bar.is_invalid() || h == bar {
+        return;
+    }
+    if !unsafe { reflow_maximized(h, bar) } {
+        keep_clear(h);
+    }
+}
+
+/// Vérifie la fenêtre active, sauf pendant un déplacement à la souris (on ne se bat pas avec la main).
+pub fn nudge_foreground() {
+    unsafe {
+        if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
+            return;
+        }
+        keep_clear(GetForegroundWindow());
     }
 }
 
@@ -343,7 +413,12 @@ pub fn keep_clear(h: HWND) {
         let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
         let framed = style & WS_CAPTION.0 == WS_CAPTION.0 || style & WS_THICKFRAME.0 != 0;
-        if !framed || style & WS_CHILD.0 != 0 || ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
+        if style & WS_CHILD.0 != 0 || ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0 {
+            return;
+        }
+        // Sans cadre : seulement les vraies fenêtres d'app (Steam, lanceurs de jeux), pas les menus,
+        // bulles et écrans de démarrage.
+        if !framed && !crate::tasks::is_task(h) {
             return;
         }
         if dwm_attr::<u32>(h, DWMWA_CLOAKED).unwrap_or(0) != 0 || is_shell_window(h) || is_fullscreen(h, bar) {
@@ -357,8 +432,16 @@ pub fn keep_clear(h: HWND) {
             return;
         }
         let dy = band.bottom - frame.top;
-        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
-        let _ = SetWindowPos(h, None, r.left, r.top + dy, 0, 0, flags);
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+        // Trop haute pour simplement descendre : on la raccourcit, son bas ne doit pas sortir de l'écran.
+        let floor = WIN.lock().unwrap().bottom + 1;
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let over = frame.bottom + dy - floor;
+        if over > 0 && height - over >= 240 && style & WS_THICKFRAME.0 != 0 {
+            let _ = SetWindowPos(h, None, r.left, r.top + dy, width, height - over, flags);
+        } else {
+            let _ = SetWindowPos(h, None, r.left, r.top + dy, 0, 0, flags | SWP_NOSIZE);
+        }
     }
 }
 

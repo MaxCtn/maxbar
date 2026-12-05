@@ -8,6 +8,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use crate::pins::APPS;
+
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use windows::core::{Interface, BOOL, PCWSTR, PWSTR};
@@ -80,6 +82,9 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(|| loop {
         std::thread::sleep(Duration::from_millis(800));
         appbar::check_fullscreen();
+        // Filet de sécurité : une fenêtre qui se replace toute seule après son ouverture (position
+        // mémorisée) peut finir sous la barre sans qu'aucun événement ne le signale.
+        appbar::nudge_foreground();
     });
 }
 
@@ -109,6 +114,38 @@ struct Cache {
     pins: HashSet<String>,
     /// raccourci -> exe cible
     links: HashMap<String, Option<String>>,
+    /// Apps restées sans icône : nombre d'essais et date du dernier.
+    retries: HashMap<String, (u8, Instant)>,
+}
+
+impl Cache {
+    /// L'icône n'est pas encore connue, ou a échoué et mérite un nouvel essai. Juste après l'ouverture
+    /// de session, le shell ne sait pas encore fournir les icônes : sans nouvel essai, l'app resterait
+    /// affichée comme une lettre jusqu'au prochain redémarrage.
+    fn wants(&mut self, key: &str) -> bool {
+        match self.apps.get(key) {
+            None => true,
+            Some(info) if info.icon.is_some() => false,
+            Some(_) => {
+                let (tries, last) = self.retries.entry(key.to_string()).or_insert((0, Instant::now()));
+                if *tries >= 30 || last.elapsed() < Duration::from_secs(4) {
+                    return false;
+                }
+                *tries += 1;
+                *last = Instant::now();
+                true
+            }
+        }
+    }
+
+    /// Enregistre l'app ; vrai si quelque chose a changé.
+    fn store(&mut self, key: &str, info: AppInfo) -> bool {
+        if self.apps.get(key) == Some(&info) {
+            return false;
+        }
+        self.apps.insert(key.to_string(), info);
+        true
+    }
 }
 
 fn worker(app: AppHandle, rx: Receiver<Ev>) {
@@ -118,6 +155,7 @@ fn worker(app: AppHandle, rx: Receiver<Ev>) {
     }
     let mut cache = Cache::default();
     set_active(unsafe { GetForegroundWindow() });
+    settle_open_windows();
     let handle = |ev: Ev| {
         if let Ev::Foreground(h) = ev {
             set_active(HWND(h as *mut c_void));
@@ -160,9 +198,8 @@ fn refresh(app: &AppHandle, cache: &mut Cache) {
     }
     let mut new_apps = false;
     for pin in &pins {
-        if !cache.apps.contains_key(&pin.key) {
-            cache.apps.insert(pin.key.clone(), pin_info(pin));
-            new_apps = true;
+        if cache.wants(&pin.key) {
+            new_apps |= cache.store(&pin.key, pin_info(pin));
         }
     }
     publish(app, "pins", &pins);
@@ -181,13 +218,13 @@ fn refresh(app: &AppHandle, cache: &mut Cache) {
         seen.insert(pid);
         let exe = cache.exe_by_pid.entry(pid).or_insert_with(|| owning_exe(pid, &cache.pins)).clone();
         let key = if exe.is_empty() { format!("hwnd:{}", h.0 as isize) } else { exe.to_lowercase() };
-        if !cache.apps.contains_key(&key) {
-            cache.apps.insert(key.clone(), app_info(&exe, Some(h)));
-            new_apps = true;
+        if cache.wants(&key) {
+            new_apps |= cache.store(&key, app_info(&exe, Some(h)));
         }
         windows.push(Win { hwnd: h.0 as isize, key, title: title(h), minimized: unsafe { IsIconic(h).as_bool() } });
     }
     cache.exe_by_pid.retain(|pid, _| seen.contains(pid));
+    crate::minrect::set_windows(windows.iter().map(|w| (w.hwnd, w.key.clone())).collect());
 
     if new_apps {
         publish(app, "apps", &cache.apps);
@@ -212,7 +249,10 @@ fn pin_target(path: &str, links: &mut HashMap<String, Option<String>>) -> Option
         .clone()
 }
 
-fn link_target(lnk: &str) -> Option<String> {
+pub(crate) fn link_target(lnk: &str) -> Option<String> {
+    if !lnk.to_lowercase().ends_with(".lnk") {
+        return None;
+    }
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;
@@ -226,6 +266,43 @@ fn link_target(lnk: &str) -> Option<String> {
     }
 }
 
+/// Icône déclarée dans le raccourci (« Changer d'icône »), en grande taille.
+fn link_icon(lnk: &str) -> Option<String> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let file: IPersistFile = link.cast().ok()?;
+        let w = sys::wide(lnk);
+        file.Load(PCWSTR(w.as_ptr()), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut index = 0i32;
+        link.GetIconLocation(&mut buf, &mut index).ok()?;
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
+        if n == 0 {
+            return None;
+        }
+        icons::from_resource(&expand_env(&String::from_utf16_lossy(&buf[..n])), index)
+    }
+}
+
+/// Remplace les `%VARIABLE%` d'un chemin.
+fn expand_env(s: &str) -> String {
+    let mut parts = s.split('%');
+    let mut out = parts.next().unwrap_or_default().to_string();
+    while let Some(var) = parts.next() {
+        match parts.next() {
+            Some(rest) => {
+                out.push_str(&std::env::var(var).unwrap_or_default());
+                out.push_str(rest);
+            }
+            None => {
+                out.push('%');
+                out.push_str(var);
+            }
+        }
+    }
+    out
+}
+
 fn pin_info(pin: &Pin) -> AppInfo {
     let lnk = pin.path.to_lowercase().ends_with(".lnk");
     let target = (pin.key != pin.path.to_lowercase()).then_some(pin.key.as_str());
@@ -234,9 +311,13 @@ fn pin_info(pin: &Pin) -> AppInfo {
         if let Some(stem) = Path::new(&pin.path).file_stem() {
             info.name = stem.to_string_lossy().to_string();
         }
-        // L'icône choisie par le raccourci (ex. Discord, dont la cible Update.exe a une icône générique).
-        if let Some(icon) = icons::from_path(&pin.path) {
+        // L'icône choisie par le raccourci (ex. Discord, dont la cible Update.exe a une icône générique),
+        // sinon celle de l'exe visé. L'icône du fichier .lnk lui-même porte la flèche de raccourci et
+        // reste petite : seulement en dernier recours.
+        if let Some(icon) = link_icon(&pin.path) {
             info.icon = Some(icon);
+        } else if info.icon.is_none() || target.is_none() {
+            info.icon = icons::from_path(&pin.path).or_else(|| icons::from_shell(&pin.path)).or(info.icon);
         }
     }
     info.path = pin.path.clone();
@@ -249,7 +330,7 @@ fn windir() -> String {
 
 /// Dossier d'une app épinglée, auquel ses autres exe sont rattachés (assistants, versions).
 /// Exclut Windows et les dossiers trop généraux (Program Files...).
-fn pin_dir(key: &str) -> Option<String> {
+pub(crate) fn pin_dir(key: &str) -> Option<String> {
     if !key.ends_with(".exe") {
         return None;
     }
@@ -267,17 +348,27 @@ fn owning_exe(pid: u32, pins: &HashSet<String>) -> String {
     if exe.is_empty() || pins.contains(&lower) {
         return exe;
     }
-    pins.iter()
-        .filter(|p| pin_dir(p).is_some_and(|d| lower.starts_with(&d)))
-        .max_by_key(|p| p.len())
-        .cloned()
-        .unwrap_or(exe)
+    if let Some(pin) = pins.iter().filter(|p| pin_dir(p).is_some_and(|d| lower.starts_with(&d))).max_by_key(|p| p.len())
+    {
+        return pin.clone();
+    }
+    // App empaquetée (Store, MSIX) : son exe change de dossier à chaque mise à jour et ne contient pas
+    // son icône. On la suit par son identifiant, qui sert aussi à la relancer et à l'épingler.
+    sys::aumid(pid).map_or(exe, |id| format!("{APPS}{id}"))
 }
 
 fn app_info(path: &str, h: Option<HWND>) -> AppInfo {
+    if path.to_lowercase().starts_with("shell:") {
+        let name = icons::shell_name(path).or_else(|| h.map(title)).unwrap_or_else(|| "Application".into());
+        let icon = icons::from_shell(path).or_else(|| h.and_then(icons::from_window));
+        return AppInfo { name, path: path.to_string(), icon };
+    }
     let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string());
     let name = sys::file_description(path).or(stem).or_else(|| h.map(title)).unwrap_or_else(|| "Application".into());
-    let icon = (!path.is_empty()).then(|| icons::from_path(path)).flatten().or_else(|| h.and_then(icons::from_window));
+    let icon = (!path.is_empty())
+        .then(|| icons::from_path(path).or_else(|| icons::from_shell(path)))
+        .flatten()
+        .or_else(|| h.and_then(icons::from_window));
     AppInfo { name, path: path.to_string(), icon }
 }
 
@@ -287,7 +378,7 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
 }
 
 /// Règle "Alt+Tab" simplifiée : fenêtres visibles, non possédées, non outils, non masquées (cloaked).
-unsafe fn is_task(h: HWND) -> bool {
+pub(crate) unsafe fn is_task(h: HWND) -> bool {
     if !IsWindowVisible(h).as_bool() || h == appbar::hwnd() {
         return false;
     }
@@ -310,6 +401,18 @@ unsafe fn is_task(h: HWND) -> bool {
         sys::class_name(h).as_str(),
         "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow"
     )
+}
+
+/// Au lancement de la barre : remet à leur place les fenêtres ouvertes avant elle (titre sous la barre,
+/// ou maximisées sur tout l'écran parce que la bande n'était pas encore réservée).
+fn settle_open_windows() {
+    let mut handles: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut handles as *mut _ as isize));
+        for h in handles.into_iter().filter(|&h| is_task(h)) {
+            appbar::settle(h);
+        }
+    }
 }
 
 fn title(h: HWND) -> String {

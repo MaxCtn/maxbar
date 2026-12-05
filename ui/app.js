@@ -271,6 +271,25 @@ function renderDock() {
   nodes.forEach((node, i) => { if (dock.children[i] !== node) dock.insertBefore(node, dock.children[i] || null); });
   while (dock.children.length > nodes.length) dock.lastChild.remove();
   dockReady = true;
+  reportDock();
+}
+
+// Position des boutons, envoyée au système : les fenêtres se réduisent vers leur icône et en ressortent.
+let dockSent = '';
+function sendDock() {
+  const buttons = [...dockEls].map(([key, el]) => {
+    const r = el.getBoundingClientRect();
+    return { key, x: r.x, y: r.y, w: r.width, h: r.height };
+  }).filter((b) => b.w > 0);
+  const sig = JSON.stringify(buttons);
+  if (sig === dockSent) return;
+  dockSent = sig;
+  invoke('set_dock_rects', { buttons }).catch(() => {});
+}
+function reportDock() {
+  requestAnimationFrame(sendDock);
+  // Une fois l'animation d'entrée d'un nouveau bouton terminée.
+  setTimeout(sendDock, 650);
 }
 
 function launch(item, el) {
@@ -597,10 +616,18 @@ function claudeCalc() {
   const rate = d30 > 0 ? d30 * 2 : d1h; // % par heure
   const midnight = new Date();
   midnight.setHours(0, 0, 0, 0);
-  const today7 = consumed(2, midnight.getTime() / 1000);
+  // Comme pour les 5 h : la conso 7 j ne compte que la fenêtre hebdomadaire en cours.
+  const weekStart = week?.resets_at ? week.resets_at - 7 * 86400 : 0;
+  const today7 = consumed(2, Math.max(weekStart, midnight.getTime() / 1000));
+  const day7 = consumed(2, Math.max(weekStart, now - 86400));
+  const weekLeft = week?.resets_at ? week.resets_at - now : null;
+  // Rythme de la semaine en % par jour, et où il mène à la réinitialisation.
+  const weekDays = weekStart ? (now - weekStart) / 86400 : 0;
+  const weekRate = week && weekDays > 0.25 && weekLeft > 0 ? week.used / weekDays : 0;
+  const weekProj = weekRate > 0 ? week.used + (weekRate * weekLeft) / 86400 : null;
   const resetIn = five?.resets_at ? five.resets_at - now : null;
   const eta = five && rate > 0.3 ? ((100 - five.used) / rate) * 3600 : null;
-  return { c, rows, now, five, week, d15, d1h, rate, today7, resetIn, eta };
+  return { c, rows, now, five, week, d15, d1h, rate, today7, day7, weekRate, weekProj, weekLeft, resetIn, eta };
 }
 
 let lastFive = null;
@@ -621,13 +648,20 @@ function renderClaude() {
     setText(delta, `+${Math.round(k.d1h)}`);
     delta.className = `delta${k.eta != null && k.resetIn != null && k.eta < k.resetIn ? ' crit' : k.rate >= 15 ? ' hot' : ''}`;
   }
+  const wdelta = $('claude-7d-delta');
+  const showWeek = !!(k && k.today7 >= 0.5);
+  wdelta.hidden = !showWeek;
+  if (showWeek) {
+    setText(wdelta, `+${Math.round(k.today7)}`);
+    wdelta.className = `delta week${k.weekProj >= 100 ? ' crit' : k.weekProj >= 85 ? ' hot' : ''}`;
+  }
   const worst = Math.max(used, week?.used ?? 0);
   el.classList.toggle('warn', level(worst) === 'warn');
   el.classList.toggle('crit', level(worst) === 'crit');
   const age = k?.c.updated ? Date.now() / 1000 - k.c.updated : Infinity;
   el.classList.toggle('stale', !five || age > 6 * 3600);
   el.title = five
-    ? `Claude — 5 h : ${pct(five.used)}${show ? ` (${signed(k.d1h)} sur 1 h)` : ''} · 7 j : ${week ? pct(week.used) : '–'}`
+    ? `Claude — 5 h : ${pct(five.used)}${show ? ` (${signed(k.d1h)} sur 1 h)` : ''} · 7 j : ${week ? pct(week.used) : '–'}${showWeek ? ` (${signed(k.today7)} aujourd'hui)` : ''}`
     : 'Claude — aucune donnée de quota pour le moment';
   // Alerte dans l'îlot au franchissement de 80 % puis 95 %.
   if (five && lastFive != null) {
@@ -677,6 +711,17 @@ function claudeProjection(k) {
   return h('div', { class: 'p-hint ok' }, `À ce rythme, tu tiens jusqu'à la réinitialisation (${duration(k.resetIn ?? 0)}).`);
 }
 
+function weekProjection(k) {
+  if (!k.week || k.weekProj == null) return null;
+  const left = duration(k.weekLeft);
+  if (k.week.used >= 100) return h('div', { class: 'p-hint crit' }, `Limite de la semaine atteinte — réinitialisation dans ${left}`);
+  if (k.weekProj >= 100) {
+    const hit = ((100 - k.week.used) / k.weekRate) * 86400;
+    return h('div', { class: 'p-hint crit' }, `À ce rythme : 100 % dans ${duration(hit)}, avant la réinitialisation (${left}).`);
+  }
+  return h('div', { class: 'p-hint ok' }, `À ce rythme : ${pct(k.weekProj)} à la réinitialisation (${left}).`);
+}
+
 function bar(value, cls) {
   return h('div', { class: 'p-bar' }, h('b', { class: cls || level(value), style: `width:${clamp(value, 0, 100)}%` }));
 }
@@ -695,8 +740,12 @@ function claudeBody(k, compact) {
       chip('Rythme', k.rate > 0 ? `${Math.round(k.rate * 10) / 10} %/h`.replace('.', ',') : '—', k.rate > 0)),
     claudeProjection(k),
     claudeSpark(k),
-    row('Semaine (7 j)', k.week,
-      `${k.today7 ? `${signed(k.today7)} aujourd'hui · ` : ''}${k.week?.resets_at ? `réinitialisation dans ${duration(k.week.resets_at - k.now)}` : ''}`),
+    row('Semaine (7 j)', k.week, k.week?.resets_at ? `Réinitialisation dans ${duration(k.weekLeft)}` : 'Pas encore de données'),
+    h('div', { class: 'chips' },
+      chip("Aujourd'hui", k.today7 ? signed(k.today7) : '0 %', k.today7 > 0),
+      chip('24 heures', k.day7 ? signed(k.day7) : '0 %', k.day7 > 0),
+      chip('Rythme', k.weekRate > 0 ? `${Math.round(k.weekRate * 10) / 10} %/j`.replace('.', ',') : '—', k.weekRate > 0)),
+    weekProjection(k),
     !compact && h('div', { class: 'p-sep' }),
   ];
 }
@@ -715,7 +764,10 @@ function claudePanel() {
           h('span', { class: 'name' }, h('i', { class: 'live' }), s.project),
           h('span', { class: 'meta' }, s.idle_s < 15 ? 'en cours' : `il y a ${duration(s.idle_s)}`))))
       : h('div', { class: 'p-empty' }, 'Aucune session Claude Code en cours.'),
-    !k.five && h('div', { class: 'p-hint' }, 'Le quota est lu dans ~/.claude/monitor/quota.json, écrit par la statusline de Claude Code.'),
+    (!k.five || k.now - (k.c.updated || 0) > 6 * 3600) && h('div', { class: 'p-hint' },
+      k.c.auth === 'expired' || k.c.auth === 'none'
+        ? 'Connexion Claude Code expirée : ouvre un terminal, lance « claude », puis tape /login. Le quota reviendra tout seul.'
+        : 'Quota indisponible pour le moment (API d\'usage injoignable).'),
   ];
 }
 
@@ -1423,7 +1475,7 @@ function wire() {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAll(); });
   document.addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('blur', closeAll);
-  window.addEventListener('resize', () => { layoutIsland(); if (pop.name) placePop(); });
+  window.addEventListener('resize', () => { layoutIsland(); if (pop.name) placePop(); reportDock(); });
   // Progression du morceau : uniquement quand l'îlot est déployé et qu'une lecture est en cours.
   setInterval(() => { if (island.mode === 'full' && S.media?.playing) tickMedia(); }, 1000);
 }
