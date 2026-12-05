@@ -59,7 +59,7 @@ pub fn set_windows(windows: HashMap<isize, String>) {
 /// Rectangle écran du bouton de la fenêtre `h`. None pour une fenêtre sans bouton, ou quand la barre est
 /// en bas ou cachée par un plein écran : la réponse d'Explorer convient alors.
 fn target(h: isize) -> Option<RECT> {
-    if appbar::fullscreen_active() {
+    if appbar::bar_hidden() {
         return None;
     }
     let key = WINDOWS.lock().unwrap().as_ref()?.get(&h)?.clone();
@@ -123,7 +123,8 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     if msg != 0 && msg == SHELLHOOK.load(Relaxed) && wp.0 as u32 == HSHELL_GETMINRECT && lp.0 != 0 {
         let info = &mut *(lp.0 as *mut MinRect);
         let Some(rc) = target(info.hwnd.0 as isize) else { return LRESULT(0) };
-        (info.left, info.top, info.right, info.bottom) = (rc.left as i16, rc.top as i16, rc.right as i16, rc.bottom as i16);
+        (info.left, info.top, info.right, info.bottom) =
+            (rc.left as i16, rc.top as i16, rc.right as i16, rc.bottom as i16);
         return LRESULT(1);
     }
     DefWindowProcW(h, msg, wp, lp)

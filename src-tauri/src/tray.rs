@@ -12,10 +12,11 @@ use std::sync::{Mutex, OnceLock};
 use serde::Serialize;
 use tauri::AppHandle;
 use windows::core::{w, GUID, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Shell::{SHAllocShared, SHFreeShared, SHLockShared, SHUnlockShared};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, FindWindowW,
     GetCursorPos, GetMessageW, GetWindowRect, GetWindowThreadProcessId, IsWindow, KillTimer, PostMessageW,
@@ -212,9 +213,73 @@ unsafe fn forward(msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if target.is_invalid() {
         return LRESULT(0);
     }
+    if msg == WM_COPYDATA && lp.0 != 0 {
+        if let Some(res) = forward_own_appbar(target, wp, &*(lp.0 as *const COPYDATASTRUCT)) {
+            return res;
+        }
+    }
     let mut res = 0usize;
     SendMessageTimeoutW(target, msg, wp, lp, SMTO_ABORTIFHUNG | SMTO_NORMAL, 5000, Some(&mut res));
     LRESULT(res as isize)
+}
+
+/// Message SHAppBarMessage (dwData 0) : 64 octets. À l'octet 48, le bloc partagé où Explorer lit et corrige le
+/// rectangle (QUERYPOS, SETPOS, GETTASKBARPOS) ; à l'octet 56, le processus dans lequel ce bloc est valide.
+const APPBAR_MSG_LEN: u32 = 64;
+const APPBAR_SHARED_AT: usize = 48;
+const APPBAR_PID_AT: usize = 56;
+
+/// Appels SHAppBarMessage de maxbar elle-même (sa bande réservée, mais aussi Tauri/WebView2). Notre
+/// "Shell_TrayWnd" passant devant celui d'Explorer, shell32 croit la barre des tâches dans notre processus :
+/// au lieu d'une mémoire partagée, il passe l'adresse d'un bloc de notre tas. Explorer ne peut pas le lire et
+/// ignore QUERYPOS/SETPOS sans erreur : la bande n'était jamais réservée ni déplacée après le démarrage.
+/// On recopie le bloc dans une vraie mémoire partagée pour Explorer le temps du relais, puis on rapporte sa
+/// réponse. Les appels des autres processus arrivent avec un vrai handle et passent tels quels.
+unsafe fn forward_own_appbar(target: HWND, wp: WPARAM, cds: &COPYDATASTRUCT) -> Option<LRESULT> {
+    if cds.dwData != 0 || cds.cbData != APPBAR_MSG_LEN || cds.lpData.is_null() {
+        return None;
+    }
+    let me = GetCurrentProcessId();
+    let msg = cds.lpData as *const u8;
+    let block = (msg.add(APPBAR_SHARED_AT) as *const u64).read_unaligned();
+    let pid = (msg.add(APPBAR_PID_AT) as *const u32).read_unaligned();
+    // Un handle tient sur 32 bits : au-delà, c'est l'adresse d'un bloc de notre tas.
+    if pid != me || block <= u32::MAX as u64 {
+        return None;
+    }
+    let data = SHLockShared(HANDLE(block as *mut c_void), me);
+    if data.is_null() {
+        return None;
+    }
+    // Le bloc commence par l'APPBARDATA (cbSize en tête).
+    let size = (data as *const u32).read_unaligned();
+    let mut explorer = 0u32;
+    GetWindowThreadProcessId(target, Some(&mut explorer));
+    let shared = if (1..=256).contains(&size) && explorer != 0 {
+        SHAllocShared(Some(data), size, explorer)
+    } else {
+        HANDLE::default()
+    };
+    if shared.is_invalid() {
+        let _ = SHUnlockShared(data);
+        return None;
+    }
+    let mut copy = [0u8; APPBAR_MSG_LEN as usize];
+    std::ptr::copy_nonoverlapping(msg, copy.as_mut_ptr(), copy.len());
+    copy[APPBAR_SHARED_AT..APPBAR_SHARED_AT + 8].copy_from_slice(&(shared.0 as u64).to_le_bytes());
+    copy[APPBAR_PID_AT..APPBAR_PID_AT + 4].copy_from_slice(&explorer.to_le_bytes());
+    let fixed = COPYDATASTRUCT { dwData: 0, cbData: APPBAR_MSG_LEN, lpData: copy.as_mut_ptr().cast() };
+    let mut res = 0usize;
+    let lp = LPARAM(&fixed as *const COPYDATASTRUCT as isize);
+    SendMessageTimeoutW(target, WM_COPYDATA, wp, lp, SMTO_ABORTIFHUNG | SMTO_NORMAL, 5000, Some(&mut res));
+    let answer = SHLockShared(shared, explorer);
+    if !answer.is_null() {
+        std::ptr::copy_nonoverlapping(answer as *const u8, data as *mut u8, size as usize);
+        let _ = SHUnlockShared(answer);
+    }
+    let _ = SHUnlockShared(data);
+    let _ = SHFreeShared(shared, explorer);
+    Some(LRESULT(res as isize))
 }
 
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

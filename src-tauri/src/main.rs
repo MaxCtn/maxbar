@@ -17,6 +17,7 @@ mod stats;
 mod sys;
 mod tasks;
 mod tray;
+mod watchdog;
 mod weather;
 mod winkey;
 
@@ -345,12 +346,17 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Demande à WebView2 de garder une empreinte mémoire minimale (caches réduits).
-fn low_memory(win: &WebviewWindow) {
+/// Demande à WebView2 de garder une empreinte mémoire minimale (caches réduits) et note son process
+/// principal pour le chien de garde.
+fn setup_webview(win: &WebviewWindow) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW};
     use windows::core::Interface;
     let _ = win.with_webview(|wv| unsafe {
         if let Ok(core) = wv.controller().CoreWebView2() {
+            let mut pid = 0u32;
+            if core.BrowserProcessId(&mut pid).is_ok() {
+                watchdog::set_browser_pid(pid);
+            }
             if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
                 let _ = core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
             }
@@ -359,10 +365,16 @@ fn low_memory(win: &WebviewWindow) {
 }
 
 fn main() {
-    if !sys::single_instance() {
+    // Relancée par le chien de garde : l'instance figée met quelques secondes à sortir.
+    let relaunched = std::env::args().any(|a| a == watchdog::RELAUNCH_ARG);
+    let wait = std::time::Duration::from_secs(if relaunched { 20 } else { 0 });
+    if !sys::single_instance(wait) {
         return;
     }
-    sys::boost_startup();
+    // Pas de priorité haute pour une relance : un jeu tourne peut-être.
+    if !relaunched {
+        sys::boost_startup();
+    }
     // Raccourcis et éléments du shell (import des épingles) : COM requis avant de lire la configuration.
     unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -419,7 +431,8 @@ fn main() {
             quick::quick_power_plans,
             quick::quick_set_power_plan,
             quick::quick_shortcut,
-            winkey::restore_focus
+            winkey::restore_focus,
+            watchdog::heartbeat
         ])
         // Alt+F4 sur la barre ne doit pas la fermer : on quitte via l'icône de notification.
         .on_window_event(|_, event| {
@@ -458,8 +471,9 @@ fn main() {
             }
             claude::start(handle);
             if let Some(win) = app.get_webview_window("bar") {
-                low_memory(&win);
+                setup_webview(&win);
             }
+            watchdog::start(app.handle().clone());
             appbar::show();
             Ok(())
         })

@@ -80,7 +80,7 @@ pub fn start(app: AppHandle) {
         let mut ep: Option<IAudioEndpointVolume> = None;
         let mut fetched = Instant::now();
         loop {
-            if crate::appbar::fullscreen_active() {
+            if crate::appbar::bar_hidden() {
                 match rx.recv_timeout(Duration::from_secs(2)) {
                     Err(RecvTimeoutError::Disconnected) => return,
                     _ => continue,

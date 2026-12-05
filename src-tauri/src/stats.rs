@@ -50,8 +50,8 @@ pub fn start(app: AppHandle) {
         let gpu = Gpu::open();
         std::thread::sleep(Duration::from_millis(500));
         loop {
-            // En jeu plein écran : aucune mesure (les compteurs GPU peuvent provoquer des saccades).
-            if crate::appbar::fullscreen_active() {
+            // Barre cachée par un plein écran : aucune mesure.
+            if crate::appbar::bar_hidden() {
                 std::thread::sleep(Duration::from_secs(2));
                 cpu_prev = None;
                 net_prev = (net_bytes(), Instant::now());
@@ -79,7 +79,12 @@ pub fn start(app: AppHandle) {
                     ram,
                     ram_used_gb: used,
                     ram_total_gb: total,
-                    gpu: gpu.as_ref().and_then(Gpu::read).map(|g| g.round() as f32),
+                    // En jeu (barre sur l'autre écran) : pas de compteurs GPU, qui peuvent provoquer des saccades.
+                    gpu: gpu
+                        .as_ref()
+                        .filter(|_| !crate::appbar::fullscreen_active())
+                        .and_then(Gpu::read)
+                        .map(|g| g.round() as f32),
                     net_down,
                     net_up,
                     net,

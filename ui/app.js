@@ -1581,7 +1581,22 @@ function wire() {
   setInterval(() => { if (island.mode === 'full' && S.media?.playing) tickMedia(); }, 1000);
 }
 
+// Battement pour le chien de garde (watchdog.rs) : la page tourne et ses images sont réellement dessinées.
+// Une image demandée toutes les 2 s suffit ; si l'affichage meurt, le compteur cesse d'avancer.
+function heartbeat() {
+  let frames = 0;
+  let pending = false;
+  setInterval(() => {
+    if (!pending) {
+      pending = true;
+      requestAnimationFrame(() => { pending = false; frames++; });
+    }
+    invoke('heartbeat', { visible: document.visibilityState === 'visible', frames }).catch(() => {});
+  }, 2000);
+}
+
 async function init() {
+  heartbeat();
   wire();
   const received = new Set();
   await Promise.all(TOPICS.map((t) => listen(t, (e) => { received.add(t); apply(t, e.payload); })));

@@ -4,24 +4,26 @@
 //! - La fenêtre couvre tout l'écran (moins 1 px, pour ne pas être prise pour une app plein écran),
 //!   mais une *région* Win32 limite la zone visible et cliquable à la barre + aux éléments ouverts
 //!   (îlot, panneaux, volet). Le reste est invisible et laisse passer les clics.
+//! - Quand un jeu occupe l'écran principal, la barre (et sa bande réservée) passe sur un autre écran ;
+//!   sans autre écran, elle se cache.
 
-use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::collections::HashSet;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Monitor};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmSetWindowAttribute, DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_CLOAKED,
     DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
     DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
-    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromWindow, SetWindowRgn,
-    HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, RGN_OR,
+    CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow,
+    SetWindowRgn, HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, RGN_OR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows::Win32::UI::Shell::{
@@ -29,11 +31,11 @@ use windows::Win32::UI::Shell::{
     ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE, ABN_POSCHANGED, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
-    PostMessageW, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE,
-    HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
-    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WM_APP, WM_NCACTIVATE, WM_NCPAINT, WS_CAPTION, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    FindWindowExW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, PostMessageW, RegisterWindowMessageW, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE,
+    GWL_STYLE, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, WM_APP, WM_NCACTIVATE, WM_NCPAINT, WS_CAPTION,
+    WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 
 use crate::{publish, sys::class_name, tray};
@@ -43,7 +45,15 @@ const CALLBACK_MSG: u32 = WM_APP + 0x51;
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static BAR: AtomicIsize = AtomicIsize::new(0);
 static REGISTERED: AtomicBool = AtomicBool::new(false);
-static HIDDEN: AtomicBool = AtomicBool::new(false);
+static REPOSITIONING: AtomicBool = AtomicBool::new(false);
+/// Place de la barre : sur l'écran principal, sur un autre écran pendant un jeu, ou cachée.
+const HOME: u8 = 0;
+const AWAY: u8 = 1;
+const HIDDEN: u8 = 2;
+static PLACE: AtomicU8 = AtomicU8::new(HOME);
+/// Jeu affiché sur l'écran principal : la barre reste sur l'autre écran tant qu'il y est, même quand
+/// on travaille sur cet autre écran.
+static GAME_WIN: AtomicIsize = AtomicIsize::new(0);
 /// Une app plein écran est au premier plan, sur n'importe quel écran.
 static GAME: AtomicBool = AtomicBool::new(false);
 static BOTTOM: AtomicBool = AtomicBool::new(false);
@@ -110,9 +120,20 @@ pub fn configure(bottom: bool, height: u32) {
     reposition();
 }
 
+/// Place la fenêtre et réserve la bande sur l'écran voulu. Toujours sur le thread de la fenêtre.
 fn reposition() {
+    // Explorer peut nous notifier (ABN_POSCHANGED) pendant nos propres appels : on ne s'y relance pas.
+    if REPOSITIONING.swap(true, Relaxed) {
+        return;
+    }
+    reposition_now();
+    REPOSITIONING.store(false, Relaxed);
+}
+
+fn reposition_now() {
     let Some(app) = APP.get() else { return };
-    let Ok(Some(mon)) = app.primary_monitor() else { return };
+    let away = if PLACE.load(Relaxed) == AWAY { other_monitor() } else { None };
+    let Some(mon) = away.or_else(|| app.primary_monitor().ok().flatten()) else { return };
     let scale = mon.scale_factor();
     SCALE.store(scale.to_bits(), Relaxed);
     let (p, s) = (mon.position(), mon.size());
@@ -126,6 +147,13 @@ fn reposition() {
             rc.bottom = rc.top + thick
         }
     };
+    // 1 px de moins que l'écran, du côté opposé à la barre.
+    let win = if bottom { RECT { top: full.top + 1, ..full } } else { RECT { bottom: full.bottom - 1, ..full } };
+    // La fenêtre d'abord, sur son nouvel écran, avant de réserver la bande.
+    *WIN.lock().unwrap() = win;
+    place();
+    // Une bande placée sur un autre écran y déplace la réservation ; Windows recale lui-même les fenêtres
+    // maximisées des deux écrans.
     let mut d = data(hwnd());
     d.uCallbackMessage = CALLBACK_MSG;
     d.uEdge = if bottom { ABE_BOTTOM } else { ABE_TOP };
@@ -139,11 +167,7 @@ fn reposition() {
         clamp(&mut d.rc);
         SHAppBarMessage(ABM_SETPOS, &mut d);
     }
-    // 1 px de moins que l'écran, du côté opposé à la barre.
-    let win = if bottom { RECT { top: full.top + 1, ..full } } else { RECT { bottom: full.bottom - 1, ..full } };
     *BAND.lock().unwrap() = d.rc;
-    *WIN.lock().unwrap() = win;
-    place();
     apply_region();
     publish(
         app,
@@ -154,6 +178,13 @@ fn reposition() {
             bottom,
         },
     );
+}
+
+/// Premier écran autre que le principal : refuge de la barre pendant un jeu.
+fn other_monitor() -> Option<Monitor> {
+    let app = APP.get()?;
+    let primary = app.primary_monitor().ok()??;
+    app.available_monitors().ok()?.into_iter().find(|m| m.position() != primary.position())
 }
 
 /// Rectangle en px CSS de la fenêtre -> pixels physiques écran.
@@ -264,9 +295,15 @@ unsafe extern "system" fn subclass(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _i
     DefSubclassProc(h, msg, wp, lp)
 }
 
-/// Vrai quand une app plein écran (jeu, vidéo) est au premier plan.
+/// Vrai quand une app plein écran (jeu, vidéo) occupe l'écran principal : la barre est partie sur un
+/// autre écran ou cachée. Les travaux lourds (compteurs GPU, ping Claude, météo) attendent.
 pub fn fullscreen_active() -> bool {
-    HIDDEN.load(Relaxed)
+    PLACE.load(Relaxed) != HOME
+}
+
+/// Vrai quand la barre est cachée : l'interface n'a rien à afficher.
+pub fn bar_hidden() -> bool {
+    PLACE.load(Relaxed) == HIDDEN
 }
 
 /// Vrai quand une app plein écran est au premier plan, même sur un autre écran que la barre : les travaux
@@ -275,7 +312,9 @@ pub fn fullscreen_anywhere() -> bool {
     GAME.load(Relaxed)
 }
 
-/// Cache la barre quand l'app au premier plan est en plein écran (jeu, vidéo).
+/// Écarte la barre quand une app plein écran (jeu, vidéo) occupe l'écran principal : elle passe sur un
+/// autre écran s'il y en a un de libre, sinon elle se cache. Elle revient quand le jeu se ferme, se réduit
+/// ou qu'on travaille dans une autre fenêtre de l'écran principal.
 pub fn check_fullscreen() {
     let bar = hwnd();
     if bar.is_invalid() {
@@ -288,7 +327,9 @@ pub fn check_fullscreen() {
         if fg == bar {
             GAME.store(false, Relaxed);
         }
-        if fg.is_invalid() || fg == bar {
+        // La barre elle-même ou le bureau : rien ne change (un clic sur le bureau de l'autre écran ne doit
+        // pas ramener la barre par-dessus le jeu).
+        if fg.is_invalid() || fg == bar || is_shell_window(fg) {
             return;
         }
         // Fenêtre maximisée avant que la bande ne soit réservée : elle couvre tout l'écran comme un
@@ -296,14 +337,87 @@ pub fn check_fullscreen() {
         if reflow_maximized(fg, bar) {
             return;
         }
-        let full = is_fullscreen(fg, bar);
+        let home = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let fg_game = is_game(fg);
         // Sur un écran sans barre des tâches, une fenêtre maximisée le couvre aussi : ce n'est pas un jeu.
-        GAME.store(full || (!IsZoomed(fg).as_bool() && covers_monitor(fg)), Relaxed);
-        if full != HIDDEN.swap(full, Relaxed) {
-            let _ = ShowWindowAsync(bar, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
-            set_webview_visible(!full);
+        GAME.store(fg_game && (fg_mon == home || !IsZoomed(fg).as_bool()), Relaxed);
+        let game_home = if fg_mon == home {
+            fg_game
+        } else {
+            // On travaille sur un autre écran : le dernier jeu vu peut rester affiché sur le principal.
+            let last = HWND(GAME_WIN.load(Relaxed) as *mut c_void);
+            !last.is_invalid()
+                && IsWindow(Some(last)).as_bool()
+                && MonitorFromWindow(last, MONITOR_DEFAULTTONEAREST) == home
+                && shown(last)
+                && is_game(last)
+        };
+        if !game_home {
+            GAME_WIN.store(0, Relaxed);
+        } else if fg_mon == home {
+            GAME_WIN.store(fg.0 as isize, Relaxed);
         }
+        // Le refuge doit être libre : pas une vidéo plein écran au premier plan sur l'autre écran.
+        let refuge = || {
+            other_monitor().is_some_and(|m| {
+                let p = m.position();
+                !(fg_game && monitor_rect(fg_mon).is_some_and(|r| r.left == p.x && r.top == p.y))
+            })
+        };
+        set_place(if !game_home {
+            HOME
+        } else if refuge() {
+            AWAY
+        } else {
+            HIDDEN
+        });
     }
+}
+
+/// Déplace, cache ou réaffiche la barre ; sans effet si elle est déjà à cette place.
+fn set_place(place: u8) {
+    let old = PLACE.swap(place, Relaxed);
+    if old == place {
+        return;
+    }
+    if place == HIDDEN {
+        unsafe {
+            let _ = ShowWindowAsync(hwnd(), SW_HIDE);
+        }
+        set_webview_visible(false);
+        return;
+    }
+    // Bande réservée et fenêtre suivent l'écran, sur le thread de la fenêtre ; on n'affiche qu'une fois
+    // la barre à sa nouvelle place.
+    let Some(app) = APP.get() else { return };
+    let _ = app.run_on_main_thread(move || {
+        reposition();
+        unsafe {
+            let _ = ShowWindowAsync(hwnd(), SW_SHOWNOACTIVATE);
+        }
+        if old == HIDDEN {
+            set_webview_visible(true);
+        }
+    });
+}
+
+/// Rectangle physique d'un écran.
+unsafe fn monitor_rect(mon: HMONITOR) -> Option<RECT> {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    GetMonitorInfoW(mon, &mut mi).as_bool().then_some(mi.rcMonitor)
+}
+
+/// Fenêtre affichée : visible, ni réduite, ni masquée par le bureau virtuel.
+unsafe fn shown(h: HWND) -> bool {
+    IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && dwm_attr::<u32>(h, DWMWA_CLOAKED).unwrap_or(0) == 0
+}
+
+/// Jeu ou vidéo : couvre tout son écran sans être une fenêtre d'app simplement maximisée (barre de titre).
+/// Sur un écran sans bande réservée, une fenêtre maximisée couvre elle aussi tout l'écran.
+unsafe fn is_game(h: HWND) -> bool {
+    let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+    covers_monitor(h) && !(IsZoomed(h).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0)
 }
 
 /// Explorer est apparu ou a redémarré sans qu'on reçoive son annonce (barre lancée avant lui à
@@ -356,7 +470,7 @@ pub fn nudge_foreground() {
 }
 
 /// Une WebView invisible ne dessine plus et ralentit ses timers : 0 % CPU pendant un jeu.
-fn set_webview_visible(visible: bool) {
+pub fn set_webview_visible(visible: bool) {
     let Some(win) = APP.get().and_then(|app| app.get_webview_window("bar")) else { return };
     let _ = win.with_webview(move |wv| unsafe {
         let _ = wv.controller().SetIsVisible(visible);
@@ -403,7 +517,7 @@ pub fn on_foreground(fg: HWND) {
 /// (fenêtre ouverte en haut de l'écran ou lâchée contre le bord).
 pub fn keep_clear(h: HWND) {
     let bar = hwnd();
-    if bar.is_invalid() || h == bar || BOTTOM.load(Relaxed) || HIDDEN.load(Relaxed) {
+    if bar.is_invalid() || h == bar || BOTTOM.load(Relaxed) || bar_hidden() {
         return;
     }
     unsafe {

@@ -45,7 +45,7 @@ const IDLE_REFRESH: Duration = Duration::from_secs(30);
 const CALL_LIMIT: Duration = Duration::from_secs(2);
 /// Appels abandonnés encore bloqués au-delà desquels on n'en lance plus.
 const MAX_STUCK: usize = 2;
-const FULLSCREEN_CHECK: Duration = Duration::from_secs(2);
+const HIDDEN_CHECK: Duration = Duration::from_secs(2);
 /// La pochette suit parfois le titre de peu, ou reste un instant celle du morceau précédent.
 const ART_RECHECKS: [Duration; 2] = [Duration::from_millis(350), Duration::from_millis(1500)];
 /// Filet de sécurité après une commande, pour un lecteur qui ne signalerait pas son nouvel état.
@@ -180,9 +180,9 @@ impl Worker {
         let mut due = Due::ALL;
         let mut next_refresh = Instant::now();
         loop {
-            let fullscreen = appbar::fullscreen_active();
-            let wait = if fullscreen {
-                FULLSCREEN_CHECK
+            let hidden = appbar::bar_hidden();
+            let wait = if hidden {
+                HIDDEN_CHECK
             } else if due.any() {
                 Duration::ZERO
             } else {
@@ -192,7 +192,7 @@ impl Worker {
             match rx.recv_timeout(wait) {
                 Ok(msg) => {
                     self.receive(msg, &mut due);
-                    if !fullscreen && !self.coalesce(&rx, &mut due) {
+                    if !hidden && !self.coalesce(&rx, &mut due) {
                         return;
                     }
                 }
@@ -210,8 +210,8 @@ impl Worker {
                 due.add(what);
                 false
             });
-            // En jeu, rien n'est lu : l'état reste à relire jusqu'à la sortie du plein écran.
-            if !due.any() || appbar::fullscreen_active() {
+            // Barre cachée par un plein écran : rien n'est lu, l'état reste à relire jusqu'à son retour.
+            if !due.any() || appbar::bar_hidden() {
                 continue;
             }
             self.refresh(std::mem::take(&mut due));

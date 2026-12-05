@@ -42,7 +42,7 @@ pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut known: HashMap<isize, Layout> = HashMap::new();
         loop {
-            std::thread::sleep(Duration::from_millis(if appbar::fullscreen_active() { 3000 } else { 400 }));
+            std::thread::sleep(Duration::from_millis(if appbar::bar_hidden() { 3000 } else { 400 }));
             let layouts: Vec<Layout> =
                 installed().into_iter().map(|id| known.entry(id).or_insert_with(|| describe(id)).clone()).collect();
             publish(&app, "keyboard", &Keyboard { current: current(), layouts });

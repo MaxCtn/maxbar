@@ -7,15 +7,15 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
 use windows::core::{w, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HWND};
-use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, OpenProcess, SetPriorityClass, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateMutexW, GetCurrentProcess, OpenProcess, SetPriorityClass, WaitForSingleObject, HIGH_PRIORITY_CLASS,
+    NORMAL_PRIORITY_CLASS, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
@@ -30,13 +30,14 @@ pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Une seule instance : le mutex reste ouvert toute la vie du process.
-pub fn single_instance() -> bool {
+/// Une seule instance : le mutex reste ouvert et possédé toute la vie du process. `wait` : délai laissé à
+/// une instance précédente pour se fermer (relance par le chien de garde). Une instance morte sans le
+/// rendre le laisse « abandonné », ce qui compte comme libre.
+pub fn single_instance(wait: Duration) -> bool {
     unsafe {
-        match CreateMutexW(None, true, w!("Local\\maxbar-single-instance")) {
-            Ok(_) => GetLastError() != ERROR_ALREADY_EXISTS,
-            Err(_) => true,
-        }
+        let Ok(mutex) = CreateMutexW(None, false, w!("Local\\maxbar-single-instance")) else { return true };
+        let r = WaitForSingleObject(mutex, wait.as_millis().min(u32::MAX as u128) as u32);
+        r == WAIT_OBJECT_0 || r == WAIT_ABANDONED
     }
 }
 
@@ -148,11 +149,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 static TASK: AtomicBool = AtomicBool::new(false);
 
 fn schtasks(args: &[&str]) -> bool {
-    Command::new("schtasks.exe")
-        .args(args)
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .is_ok_and(|s| s.success())
+    Command::new("schtasks.exe").args(args).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
 }
 
 fn xml_escape(s: &str) -> String {
