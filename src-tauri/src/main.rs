@@ -3,6 +3,7 @@
 mod appbar;
 mod audio;
 mod claude;
+mod clipboard;
 mod config;
 mod icons;
 mod keyboard;
@@ -403,6 +404,10 @@ fn main() {
             launcher::launcher_search_files,
             launcher::clipboard_set,
             launcher::power_action,
+            clipboard::clip_copy,
+            clipboard::clip_delete,
+            clipboard::clip_clear,
+            clipboard::clip_add,
             network::network_info,
             network::wifi_networks,
             network::wifi_connect,
@@ -444,6 +449,7 @@ fn main() {
             keyboard::start(handle.clone());
             weather::start(handle.clone());
             launcher::start(handle.clone());
+            clipboard::start(handle.clone());
             // Toujours démarré : le menu de l'icône peut activer la touche Windows en cours de route.
             winkey::set_enabled(cfg.win_key);
             winkey::start(handle.clone());

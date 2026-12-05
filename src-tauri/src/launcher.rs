@@ -18,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 use windows::core::{w, Error, Interface, GUID, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, LUID, PROPERTYKEY, SIZE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID, PROPERTYKEY, SIZE};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME,
@@ -29,9 +29,6 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, STGM_READ,
 };
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
 use windows::Win32::System::Shutdown::{
@@ -683,39 +680,7 @@ pub async fn clipboard_set(text: String) -> Result<(), String> {
 }
 
 fn copy_text(text: &str) -> Result<(), String> {
-    let wide = sys::wide(text);
-    let owner = Some(appbar::hwnd()).filter(|h| !h.is_invalid());
-    unsafe {
-        // Une autre app peut tenir le presse-papiers quelques millisecondes.
-        let mut tries = 0;
-        while let Err(e) = OpenClipboard(owner) {
-            tries += 1;
-            if tries == 6 {
-                return Err(e.message());
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        let result = (|| {
-            EmptyClipboard()?;
-            let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
-            let dst = GlobalLock(mem) as *mut u16;
-            if dst.is_null() {
-                let err = Error::from_thread();
-                let _ = GlobalFree(Some(mem));
-                return Err(err);
-            }
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
-            let _ = GlobalUnlock(mem);
-            // En cas de succès, la mémoire appartient désormais au système.
-            if let Err(e) = SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(mem.0))) {
-                let _ = GlobalFree(Some(mem));
-                return Err(e);
-            }
-            Ok(())
-        })();
-        let _ = CloseClipboard();
-        result.map_err(|e| e.message())
-    }
+    crate::clipboard::set_text(text)
 }
 
 // --------------------------------------------------------------- alimentation

@@ -91,7 +91,9 @@ Un clic sur l'icône réseau ouvre le panneau de maxbar, pas celui de Windows.
 - **Clavier** : la disposition (FRA, ENU…) suit la fenêtre active ; un clic permet d'en changer.
 - **Horloge** : un clic ouvre un volet avec calendrier et numéros de semaine, météo détaillée ([Open-Meteo](https://open-meteo.com), sans clé), volume et raccourcis.
 - **Système** : CPU, RAM, GPU, réseau, batterie, avec 3 minutes d'historique.
-- **Quota Claude Code** : fenêtres 5 h et 7 jours, consommation récente, rythme et projection.
+- **Quota Claude Code** : session 5 h, semaine et limite du modèle (Fable) en camemberts ; pour chacune, une barre montre où tu en es et un curseur où tu devrais être avec une conso régulière (« +N de trop » ou « −N de marge ») ; verdict de fin de semaine.
+- **Presse-papiers** : tout ce que tu as copié (textes, images, fichiers) depuis le lancement de maxbar. Un clic recopie un élément, × le retire, un champ permet d'ajouter un texte. Rien n'est écrit sur le disque, et les contenus marqués privés par les gestionnaires de mots de passe ne sont pas gardés.
+- **Capture d'écran** : un bouton dans la barre ouvre l'outil de capture de Windows (Win + Maj + S) ; la capture arrive dans le presse-papiers.
 
 ## Installation
 
@@ -166,6 +168,8 @@ src-tauri/src/
   tray.rs      hôte de la zone de notification
   tasks.rs     fenêtres ouvertes et épingles
   pins.rs      import des épingles de la barre Windows (registre Taskband)
+  minrect.rs   animation de réduction depuis l'icône de l'app (HSHELL_GETMINRECT)
+  clipboard.rs historique du presse-papiers (AddClipboardFormatListener, en mémoire)
   audio.rs     volume, sorties, volume par application (Core Audio)
   keyboard.rs  dispositions du clavier
   stats.rs     CPU, RAM, GPU (PDH), réseau, batterie

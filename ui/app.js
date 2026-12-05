@@ -3,11 +3,11 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-const TOPICS = ['config', 'geometry', 'pins', 'tasks', 'apps', 'media', 'art', 'stats', 'claude', 'weather', 'volume', 'keyboard', 'tray'];
-const EMPTY = { pins: [], tasks: { windows: [], active: 0 }, apps: {}, tray: [] };
+const TOPICS = ['config', 'geometry', 'pins', 'tasks', 'apps', 'media', 'art', 'stats', 'claude', 'weather', 'volume', 'keyboard', 'tray', 'clipboard'];
+const EMPTY = { pins: [], tasks: { windows: [], active: 0 }, apps: {}, tray: [], clipboard: { items: [] } };
 const S = {
   config: null, geometry: null, pins: [], tasks: EMPTY.tasks, apps: {}, media: null, art: null,
-  stats: null, claude: null, weather: null, volume: null, keyboard: null, tray: [],
+  stats: null, claude: null, weather: null, volume: null, keyboard: null, tray: [], clipboard: EMPTY.clipboard,
 };
 const $ = (id) => document.getElementById(id);
 const root = $('root');
@@ -113,6 +113,7 @@ const I = {
   gear: '<svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.6v2M10 15.4v2M17.4 10h-2M4.6 10h-2M15.2 4.8l-1.4 1.4M6.2 13.8l-1.4 1.4M15.2 15.2l-1.4-1.4M6.2 6.2 4.8 4.8"/></svg>',
   pulse: '<svg viewBox="0 0 20 20"><path d="M2.5 10.5h3.2l2-5 3.6 9 2-4h4.2"/></svg>',
   claude: '<svg viewBox="0 0 20 20"><path d="M10 3v14M3 10h14M5 5l10 10M15 5 5 15"/></svg>',
+  snip: '<svg viewBox="0 0 20 20" class="stroke"><path d="M3 7V4.5C3 3.7 3.7 3 4.5 3H7M13 3h2.5c.8 0 1.5.7 1.5 1.5V7M17 13v2.5c0 .8-.7 1.5-1.5 1.5H13M7 17H4.5C3.7 17 3 16.3 3 15.5V13"/><circle cx="10" cy="10" r="2.6"/></svg>',
 };
 
 /** Codes météo WMO -> libellé et famille d'icône. */
@@ -1164,11 +1165,83 @@ function trayPanel() {
   return [trayGrid];
 }
 
+// ============================================================= presse-papiers
+const clip = { input: null, copied: 0 };
+
+/** Champ gardé d'un rendu à l'autre, pour ne pas perdre ce qui est en train d'être tapé. */
+function clipInput() {
+  if (clip.input) return clip.input;
+  const input = h('input', {
+    class: 'clip-add', type: 'text', spellcheck: 'false', placeholder: 'Ajouter un texte, puis Entrée',
+    'aria-label': 'Ajouter un texte au presse-papiers',
+    onkeydown: (e) => {
+      if (e.key !== 'Enter' || !input.value.trim()) return;
+      const text = input.value;
+      input.value = '';
+      invoke('clip_add', { text }).catch(() => { input.value = text; });
+    },
+  });
+  clip.input = input;
+  return input;
+}
+
+function clipCopy(it) {
+  clip.copied = it.id;
+  if (pop.name === 'clip') renderPop();
+  invoke('clip_copy', { id: it.id }).then(
+    // Le temps de voir « Copié », puis le clavier revient à l'app d'avant : Ctrl + V colle directement.
+    () => setTimeout(() => { clip.copied = 0; if (pop.name === 'clip') closePop(); invoke('restore_focus').catch(() => {}); }, 450),
+    () => { clip.copied = 0; if (pop.name === 'clip') renderPop(); });
+}
+
+function snip() {
+  closeAll();
+  // Laisser le panneau se refermer : la capture fige l'écran tel qu'il est au moment de l'appel.
+  setTimeout(() => invoke('quick_shortcut', { name: 'snip' }), 260);
+}
+
+function clipPanel() {
+  const items = S.clipboard?.items || [];
+  const now = Date.now() / 1000;
+  const when = (it, i) => {
+    if (clip.copied === it.id) return 'Copié';
+    if (i === 0) return 'Dans le presse-papiers';
+    return now - it.time < 45 ? "À l'instant" : `Il y a ${duration(now - it.time)}`;
+  };
+  const row = (it, i) => h('div', {
+    class: `clip-item${i === 0 ? ' current' : ''}${clip.copied === it.id ? ' copied' : ''}`,
+    role: 'button', tabindex: '0', title: i === 0 ? 'Déjà dans le presse-papiers' : 'Cliquer pour copier',
+    onclick: () => clipCopy(it),
+    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clipCopy(it); } },
+  },
+  it.thumb && h('img', { class: 'clip-thumb', src: it.thumb, alt: '' }),
+  h('div', { class: 'clip-body' },
+    it.kind !== 'image' && h('div', { class: `clip-text${it.kind === 'files' ? ' files' : ''}` }, it.text),
+    h('div', { class: 'clip-meta' }, [when(it, i), it.meta].filter(Boolean).join(' · '))),
+  h('button', {
+    class: 'clip-del', 'aria-label': "Supprimer de l'historique", title: "Supprimer de l'historique",
+    onclick: (e) => { e.stopPropagation(); invoke('clip_delete', { id: it.id }); },
+  }, '×'));
+  return [
+    h('div', { class: 'p-head' },
+      h('span', { class: 'p-title' }, 'Presse-papiers'),
+      h('span', { class: 'p-sub' }, items.length ? `${items.length} élément${items.length > 1 ? 's' : ''}` : '')),
+    h('div', { class: 'clip-tools' },
+      clipInput(),
+      h('button', { class: 'clip-snip', title: "Capture d'écran (Win + Maj + S)", onclick: snip }, icon(I.snip), 'Capture')),
+    items.length
+      ? h('div', { class: 'clip-list' }, items.map(row))
+      : h('div', { class: 'p-empty clip-empty' }, 'Rien de copié pour l’instant. Copie un texte, une image ou des fichiers (Ctrl + C) : ils apparaîtront ici.'),
+    items.length > 1 && h('button', { class: 'clip-clear', onclick: () => invoke('clip_clear') }, "Effacer l'historique"),
+    h('div', { class: 'clip-note' }, 'Gardé en mémoire jusqu’à la fermeture de maxbar. Les mots de passe copiés depuis un gestionnaire ne sont pas gardés.'),
+  ];
+}
+
 // ====================================================================== popups
 const pop = { name: null, anchor: null, timer: 0, enterTimer: 0 };
-const POPS = { claude: claudePanel, sys: sysPanel, tray: trayPanel, sound: soundPanel, lang: langPanel };
+const POPS = { claude: claudePanel, sys: sysPanel, tray: trayPanel, sound: soundPanel, lang: langPanel, clip: clipPanel };
 // Sujets qui redessinent chaque popup (le popup son se met à jour sur place, voir refreshMixer).
-const POP_DEPS = { claude: ['claude'], sys: ['stats'], tray: ['tray', 'config'], sound: [], lang: ['keyboard'] };
+const POP_DEPS = { claude: ['claude'], sys: ['stats'], tray: ['tray', 'config'], sound: [], lang: ['keyboard'], clip: ['clipboard'] };
 /**
  * Popups qui gèrent leur propre état : `prepare` avant le premier rendu, `open` une fois affiché,
  * `close` à la fermeture (y compris quand un autre popup prend sa place).
@@ -1448,6 +1521,7 @@ const RENDER = {
   volume: renderVolume,
   keyboard: renderKeyboard,
   tray: () => {},
+  clipboard: () => {},
 };
 
 function apply(topic, payload) {
@@ -1462,6 +1536,8 @@ function wire() {
   $('start').addEventListener('contextmenu', (e) => { e.preventDefault(); closeAll(); invoke('shortcut', { name: 'power' }); });
   $('peek').addEventListener('click', () => { closeAll(); invoke('shortcut', { name: 'desktop' }); });
   $('tray-btn').addEventListener('click', () => openPop('tray', $('tray-btn')));
+  $('clip-btn').addEventListener('click', () => openPop('clip', $('clip-btn')));
+  $('snip-btn').addEventListener('click', snip);
   $('claude').addEventListener('click', () => openPop('claude', $('claude')));
   $('sys').addEventListener('click', () => openPop('sys', $('sys')));
   $('weather').addEventListener('click', openDrawer);

@@ -89,6 +89,10 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 #search { color: var(--muted); margin-right: 2px; }
 #search:hover { color: var(--text); }
 
+.icon-btn.util { color: var(--muted); }
+.icon-btn.util:hover, .icon-btn.util.open { color: var(--text); }
+.icon-btn.util.open { background: var(--press); }
+
 .chev { color: var(--muted); width: 26px; }
 .chev svg { transition: transform 0.35s var(--spring); }
 .chev.open svg { transform: rotate(180deg); }
@@ -323,6 +327,54 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
   transition: opacity 0.18s, transform 0.42s var(--bounce), visibility 0s;
 }
 .pop.pop-tray { width: auto; padding: 8px; }
+
+/* Presse-papiers */
+.pop.pop-clip { width: 360px; }
+.clip-tools { display: flex; gap: 6px; margin-bottom: 10px; }
+.clip-add {
+  flex: 1; min-width: 0; height: 32px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 9px; outline: none;
+  background: var(--glass-2); color: var(--text); font: inherit; font-size: 12px;
+}
+.clip-add::placeholder { color: var(--faint); }
+.clip-add:focus { border-color: rgba(224, 138, 104, 0.6); }
+.clip-snip {
+  display: flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 11px;
+  border-radius: 9px; background: var(--glass-2); color: var(--text); font-size: 12px; font-weight: 600;
+  transition: background 0.15s;
+}
+.clip-snip:hover { background: var(--hover); }
+.clip-snip svg { width: 15px; height: 15px; }
+.clip-list { display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+.clip-item {
+  position: relative; display: flex; align-items: center; gap: 10px; flex: none;
+  padding: 8px 30px 8px 10px; border-radius: 10px; background: var(--glass-2);
+  transition: background 0.15s;
+}
+.clip-item:hover { background: var(--hover); }
+.clip-item.current { box-shadow: inset 0 0 0 1px rgba(224, 138, 104, 0.45); }
+.clip-thumb { flex: none; max-width: 110px; max-height: 60px; border-radius: 6px; background: #000; }
+.clip-body { flex: 1; min-width: 0; }
+.clip-text {
+  font-size: 12px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.clip-text.files { font-weight: 600; }
+.clip-meta { font-size: 10.5px; color: var(--faint); margin-top: 3px; }
+.clip-item.current .clip-meta { color: var(--claude); }
+.clip-item.copied .clip-meta { color: var(--green); font-weight: 600; }
+.clip-del {
+  position: absolute; top: 6px; right: 6px; width: 20px; height: 20px; border-radius: 6px;
+  color: var(--muted); font-size: 15px; line-height: 1; opacity: 0; transition: opacity 0.15s, background 0.15s;
+}
+.clip-item:hover .clip-del, .clip-del:focus-visible { opacity: 1; }
+.clip-del:hover { background: var(--press); color: var(--text); }
+.clip-clear {
+  display: block; width: 100%; height: 30px; margin-top: 8px; border-radius: 9px;
+  color: var(--muted); font-size: 11.5px; transition: background 0.15s, color 0.15s;
+}
+.clip-clear:hover { background: rgba(242, 103, 95, 0.12); color: var(--red); }
+.clip-note { font-size: 10px; color: var(--faint); margin-top: 8px; line-height: 1.4; }
 
 .p-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .p-title { font-size: 13px; font-weight: 600; }
