@@ -34,6 +34,14 @@ struct Window {
     resets_at: Option<i64>,
 }
 
+/// Limite hebdomadaire propre à un modèle (Fable par exemple).
+#[derive(Serialize, PartialEq, Clone)]
+struct Model {
+    name: String,
+    used: f64,
+    resets_at: Option<i64>,
+}
+
 #[derive(Serialize, PartialEq)]
 struct Session {
     project: String,
@@ -44,6 +52,8 @@ struct Session {
 struct Claude {
     five_hour: Option<Window>,
     seven_day: Option<Window>,
+    /// Limite du modèle, connue seulement par l'API d'usage.
+    model: Option<Model>,
     updated: Option<f64>,
     sessions: Vec<Session>,
     /// [horodatage, % 5 h, % 7 j]
@@ -69,7 +79,7 @@ struct Api {
     next: i64,
     state: &'static str,
     /// Horodatage de la réponse et son contenu.
-    last: Option<(f64, Windows)>,
+    last: Option<(f64, Windows, Option<Model>)>,
     /// Pas de nouveau ping avant cette date.
     next_ping: i64,
 }
@@ -92,8 +102,8 @@ impl Api {
             return;
         }
         match fetch(&token) {
-            Some(windows) => {
-                self.last = Some((now() as f64, windows));
+            Some((windows, model)) => {
+                self.last = Some((now() as f64, windows, model));
                 self.state = "ok";
             }
             None => self.state = "error",
@@ -141,7 +151,7 @@ fn credentials() -> Option<(String, i64)> {
 
 /// Interroge l'API d'usage. Le jeton passe par l'entrée standard de curl, pas par sa ligne de commande
 /// (visible des autres programmes).
-fn fetch(token: &str) -> Option<Windows> {
+fn fetch(token: &str) -> Option<(Windows, Option<Model>)> {
     let mut child = Command::new("curl.exe")
         .args(["-sS", "--max-time", "10", "-K", "-"])
         .stdin(Stdio::piped())
@@ -162,7 +172,15 @@ fn fetch(token: &str) -> Option<Windows> {
         let reset = w.get("resets_at").and_then(|r| r.as_i64().or_else(|| iso(r.as_str()?)));
         Some((used, reset))
     };
-    Some([window("five_hour")?, window("seven_day")?])
+    let reset = |w: &Value| w.get("resets_at").and_then(|r| r.as_i64().or_else(|| iso(r.as_str()?)));
+    let model = v.get("limits").and_then(Value::as_array).and_then(|limits| {
+        limits.iter().find_map(|l| {
+            let name = l.get("scope")?.get("model")?.get("display_name")?.as_str()?;
+            let used = l.get("percent_precise").or_else(|| l.get("percent"))?.as_f64()?;
+            Some(Model { name: name.to_string(), used, resets_at: reset(l) })
+        })
+    });
+    Some(([window("five_hour")?, window("seven_day")?], model))
 }
 
 /// « 2026-12-05T23:00:00.123456+00:00 » -> secondes Unix.
@@ -269,7 +287,9 @@ pub fn start(app: AppHandle) {
             let mut snap = snapshot();
             api.poll();
             snap.auth = api.state;
-            if let Some((t, [five, week])) = api.last {
+            if let Some((t, [five, week], model)) = &api.last {
+                let t = *t;
+                snap.model = model.clone();
                 if t > snap.updated.unwrap_or(0.0) {
                     snap.five_hour = Some(Window { used: five.0, resets_at: five.1 });
                     snap.seven_day = Some(Window { used: week.0, resets_at: week.1 });
@@ -302,6 +322,7 @@ fn snapshot() -> Claude {
     Claude {
         five_hour: window("five_hour"),
         seven_day: window("seven_day"),
+        model: None,
         updated: quota.as_ref().and_then(|q| q.get("_ts")).and_then(Value::as_f64),
         sessions: sessions(&root.join("projects")),
         history: Vec::new(),

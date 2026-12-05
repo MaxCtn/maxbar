@@ -641,27 +641,26 @@ function renderClaude() {
   $('claude-ring').style.strokeDashoffset = String(87.96 * (1 - Math.min(used, 100) / 100));
   setText('claude-5h', five ? pct(five.used) : '–');
   setText('claude-7d', `7 j ${week ? pct(week.used) : '–'}`);
-  const delta = $('claude-delta');
-  const show = !!(k && k.d1h >= 0.5);
-  delta.hidden = !show;
-  if (show) {
-    setText(delta, `+${Math.round(k.d1h)}`);
-    delta.className = `delta${k.eta != null && k.resetIn != null && k.eta < k.resetIn ? ' crit' : k.rate >= 15 ? ' hot' : ''}`;
-  }
-  const wdelta = $('claude-7d-delta');
-  const showWeek = !!(k && k.today7 >= 0.5);
-  wdelta.hidden = !showWeek;
-  if (showWeek) {
-    setText(wdelta, `+${Math.round(k.today7)}`);
-    wdelta.className = `delta week${k.weekProj >= 100 ? ' crit' : k.weekProj >= 85 ? ' hot' : ''}`;
-  }
+  // Puces : écart avec le rythme régulier (+ = de trop, − = de marge), comme les barres du panneau.
+  const chip = (id, g, extra) => {
+    const e = $(id);
+    e.hidden = !g || g.n === 0;
+    if (!e.hidden) {
+      setText(e, g.short);
+      e.className = `delta${extra}${g.cls === 'plus' ? ' crit' : g.cls === 'hot' ? ' hot' : ' minus'}`;
+    }
+  };
+  const g5 = k ? gap(five, 5 * 3600, k.now) : null;
+  const g7 = k ? gap(week, 7 * 86400, k.now) : null;
+  chip('claude-delta', g5, '');
+  chip('claude-7d-delta', g7, ' week');
   const worst = Math.max(used, week?.used ?? 0);
   el.classList.toggle('warn', level(worst) === 'warn');
   el.classList.toggle('crit', level(worst) === 'crit');
   const age = k?.c.updated ? Date.now() / 1000 - k.c.updated : Infinity;
   el.classList.toggle('stale', !five || age > 6 * 3600);
   el.title = five
-    ? `Claude — 5 h : ${pct(five.used)}${show ? ` (${signed(k.d1h)} sur 1 h)` : ''} · 7 j : ${week ? pct(week.used) : '–'}${showWeek ? ` (${signed(k.today7)} aujourd'hui)` : ''}`
+    ? `Claude — 5 h : ${pct(five.used)}${g5 ? ` (${g5.label})` : ''} · 7 j : ${week ? pct(week.used) : '–'}${g7 ? ` (${g7.label})` : ''}`
     : 'Claude — aucune donnée de quota pour le moment';
   // Alerte dans l'îlot au franchissement de 80 % puis 95 %.
   if (five && lastFive != null) {
@@ -674,52 +673,86 @@ function renderClaude() {
   if (five) lastFive = five.used;
 }
 
-function claudeSpark(k) {
-  const s = svg('svg', { class: 'spark', viewBox: '0 0 300 100', preserveAspectRatio: 'none' });
-  const t1 = k.five?.resets_at || k.now;
-  const t0 = t1 - 5 * 3600;
-  const x = (t) => clamp(((t - t0) / (t1 - t0)) * 300, 0, 300).toFixed(1);
-  const rows = k.rows.filter((r) => r[0] >= t0);
-  const used = k.five?.used ?? 0;
-  const left = k.resetIn != null ? Math.max(k.resetIn, 0) / 3600 : 0;
-  const proj = k.rate > 0 ? clamp(used + k.rate * left, 0, 100) : used;
-  // Échelle adaptative : 3 % ne doit pas être un trait plat collé au bas du graphe.
-  const top = clamp(Math.max(...rows.map((r) => r[1]), proj, used) * 1.25, 20, 100);
-  const y = (v) => (96 - (clamp(v, 0, 100) / top) * 90).toFixed(1);
-  s.append(svg('line', { class: 'track', x1: 0, y1: 96, x2: 300, y2: 96 }));
-  const pts = rows.map((r) => [x(r[0]), y(r[1])]);
-  if (pts.length) {
-    const nowPt = [x(k.now), y(used)];
-    pts.push(nowPt);
-    const line = pts.map((p) => p.join(',')).join(' ');
-    s.append(svg('polygon', { points: `${pts[0][0]},96 ${line} ${nowPt[0]},96`, fill: 'var(--claude)' }));
-    s.append(svg('polyline', { points: line, stroke: 'var(--claude)' }));
-    if (left > 0) s.append(svg('polyline', { class: 'proj', points: `${nowPt.join(',')} 300,${y(proj)}`, stroke: 'var(--claude)' }));
-    // Point "maintenant" : ligne de longueur nulle à bout rond (reste rond malgré preserveAspectRatio=none).
-    s.append(svg('line', { class: 'now', x1: nowPt[0], y1: nowPt[1], x2: nowPt[0], y2: nowPt[1], stroke: 'var(--claude)' }));
+// Où mène le rythme actuel : % atteint à la réinitialisation si la conso continue pareil.
+function pace(w, span, now) {
+  if (!w?.resets_at) return { proj: null, over: false, cls: '', text: '' };
+  if (w.used >= 100) return { proj: 100, over: true, hit: 0, cls: 'crit', text: 'limite atteinte' };
+  const elapsed = clamp(now - (w.resets_at - span), 0, span);
+  // Trop tôt dans la période pour en tirer un rythme.
+  if (elapsed < span * 0.04) return { proj: null, over: false, cls: '', text: 'ça démarre' };
+  const proj = (w.used / elapsed) * span;
+  const over = proj >= 100;
+  const hit = w.used > 0 ? ((100 - w.used) / w.used) * elapsed : Infinity;
+  return { proj, over, hit, cls: over ? 'crit' : proj >= 85 ? 'hot' : 'minus', text: over ? 'trop vite' : proj >= 85 ? 'tout juste' : 'ça passe' };
+}
+
+// Où tu devrais être avec une conso régulière (100 % pile à la réinitialisation), et l'écart.
+// Au-dessus de ce point, la conso ne tient pas jusqu'à la remise à zéro.
+function gap(w, span, now) {
+  if (!w?.resets_at) return null;
+  const expected = clamp((now - (w.resets_at - span)) / span, 0, 1) * 100;
+  const delta = w.used - expected;
+  const n = Math.round(delta);
+  const cls = n >= 5 ? 'plus' : n >= 1 ? 'hot' : n <= -1 ? 'minus' : '';
+  const label = n >= 1 ? `+${n} de trop` : n <= -1 ? `−${-n} de marge` : 'pile dans le rythme';
+  return { expected, delta, n, cls, label, short: n >= 1 ? `+${n}` : `−${-n}` };
+}
+
+function deltaBar(label, w, span, now) {
+  const g = gap(w, span, now);
+  if (!g) return null;
+  const used = clamp(w.used, 0, 100);
+  const lo = Math.min(used, g.expected);
+  const hi = Math.max(used, g.expected);
+  return h('div', { class: 'dbar-row' },
+    h('div', { class: 'p-line' }, h('span', { class: 'p-label' }, label), h('span', { class: `dbar-delta ${g.cls}` }, g.label)),
+    h('div', { class: 'dbar' },
+      h('b', { class: 'fill', style: `width:${g.delta > 0 ? g.expected : used}%` }),
+      Math.abs(g.n) >= 1 && h('i', { class: `gap ${g.delta > 0 ? g.cls : 'minus'}`, style: `left:${lo}%;width:${hi - lo}%` }),
+      h('span', { class: 'cursor', style: `left:${g.expected}%` })),
+    h('div', { class: 'dbar-legend' },
+      h('span', null, 'Tu es à ', h('b', null, pct(w.used))),
+      h('span', null, 'tu devrais être à ', h('b', null, pct(g.expected)))));
+}
+
+function pie(value, cls) {
+  const v = clamp(value, 0, 100);
+  const s = svg('svg', { class: `pie ${cls ?? level(v)}`, viewBox: '0 0 36 36' });
+  s.append(svg('circle', { class: 'rest', cx: 18, cy: 18, r: 16 }));
+  if (v >= 99.5) s.append(svg('circle', { class: 'part', cx: 18, cy: 18, r: 16 }));
+  else if (v > 0) {
+    const a = (v / 100) * 2 * Math.PI;
+    const x = (18 + 16 * Math.sin(a)).toFixed(2);
+    const y = (18 - 16 * Math.cos(a)).toFixed(2);
+    s.append(svg('path', { class: 'part', d: `M18 18V2A16 16 0 ${v > 50 ? 1 : 0} 1 ${x} ${y}Z` }));
   }
   return s;
 }
 
-function claudeProjection(k) {
-  if (!k.five) return null;
-  if (k.five.used >= 100) return h('div', { class: 'p-hint crit' }, `Limite atteinte — réinitialisation dans ${duration(k.resetIn ?? 0)}`);
-  if (k.eta == null) return h('div', { class: 'p-hint ok' }, 'Pas de consommation sur la dernière heure.');
-  if (k.resetIn != null && k.eta < k.resetIn) {
-    return h('div', { class: 'p-hint crit' }, `À ce rythme : 100 % dans ${duration(k.eta)}, avant la réinitialisation (${duration(k.resetIn)}).`);
-  }
-  return h('div', { class: 'p-hint ok' }, `À ce rythme, tu tiens jusqu'à la réinitialisation (${duration(k.resetIn ?? 0)}).`);
+function pieCard(label, w, span, now) {
+  const p = pace(w, span, now);
+  return h('div', { class: 'pie-card', title: p.proj != null ? `En continuant comme ça : ${pct(p.proj)} à la réinitialisation` : '' },
+    pie(w?.used ?? 0),
+    h('div', { class: 'pie-v' }, w ? pct(w.used) : '–'),
+    h('div', { class: 'pie-k' }, label),
+    h('div', { class: 'pie-reset' }, w?.resets_at ? `reset dans ${duration(w.resets_at - now)}` : 'pas de données'));
 }
 
-function weekProjection(k) {
-  if (!k.week || k.weekProj == null) return null;
-  const left = duration(k.weekLeft);
-  if (k.week.used >= 100) return h('div', { class: 'p-hint crit' }, `Limite de la semaine atteinte — réinitialisation dans ${left}`);
-  if (k.weekProj >= 100) {
-    const hit = ((100 - k.week.used) / k.weekRate) * 86400;
-    return h('div', { class: 'p-hint crit' }, `À ce rythme : 100 % dans ${duration(hit)}, avant la réinitialisation (${left}).`);
-  }
-  return h('div', { class: 'p-hint ok' }, `À ce rythme : ${pct(k.weekProj)} à la réinitialisation (${left}).`);
+// Le 4e graphique : où mène le rythme de la semaine, et est-ce que ça dépasse.
+function weekVerdict(k) {
+  const p = pace(k.week, 7 * 86400, k.now);
+  if (p.proj == null) return null;
+  const sub = k.week.used >= 100
+    ? `Limite de la semaine atteinte. Retour dans ${duration(k.weekLeft)}.`
+    : p.over
+      ? `En continuant comme ça, plus de quota dans ${duration(p.hit)}, soit ${duration(Math.max(k.weekLeft - p.hit, 0))} avant le retour à zéro.`
+      : `En continuant comme ça, tu finis la semaine à ${pct(p.proj)}${p.proj >= 85 ? ' : ça passe, mais tout juste.' : ' : il te reste de la marge.'}`;
+  return h('div', { class: `verdict ${p.over ? 'over' : 'under'}` },
+    pie(p.proj, p.over ? 'crit' : p.proj >= 85 ? 'warn' : 'good'),
+    h('div', { class: 'verdict-txt' },
+      h('div', { class: 'verdict-k' }, 'Fin de semaine, à ce rythme'),
+      h('div', { class: 'verdict-v' }, p.over ? 'Tu dépasses' : 'Tu ne dépasses pas'),
+      h('div', { class: 'verdict-sub' }, sub)));
 }
 
 function bar(value, cls) {
@@ -727,25 +760,17 @@ function bar(value, cls) {
 }
 
 function claudeBody(k, compact) {
-  const row = (label, w, hint) => h('div', { class: 'p-row' },
-    h('div', { class: 'p-line' }, h('span', { class: 'p-label' }, label), h('span', { class: 'p-value' }, w ? pct(w.used) : '–')),
-    bar(w?.used ?? 0),
-    h('div', { class: 'p-hint' }, hint));
-  const chip = (key, value, up) => h('div', { class: 'chip-stat' }, h('div', { class: 'k' }, key), h('div', { class: `v${up ? ' up' : ''}` }, value));
+  const m = k.c.model;
   return [
-    row('Session (5 h)', k.five, k.five?.resets_at ? `Réinitialisation dans ${duration(k.resetIn)}` : 'Pas encore de données'),
-    h('div', { class: 'chips' },
-      chip('15 min', k.d15 ? signed(k.d15) : '0 %', k.d15 > 0),
-      chip('1 heure', k.d1h ? signed(k.d1h) : '0 %', k.d1h > 0),
-      chip('Rythme', k.rate > 0 ? `${Math.round(k.rate * 10) / 10} %/h`.replace('.', ',') : '—', k.rate > 0)),
-    claudeProjection(k),
-    claudeSpark(k),
-    row('Semaine (7 j)', k.week, k.week?.resets_at ? `Réinitialisation dans ${duration(k.weekLeft)}` : 'Pas encore de données'),
-    h('div', { class: 'chips' },
-      chip("Aujourd'hui", k.today7 ? signed(k.today7) : '0 %', k.today7 > 0),
-      chip('24 heures', k.day7 ? signed(k.day7) : '0 %', k.day7 > 0),
-      chip('Rythme', k.weekRate > 0 ? `${Math.round(k.weekRate * 10) / 10} %/j`.replace('.', ',') : '—', k.weekRate > 0)),
-    weekProjection(k),
+    h('div', { class: 'pies' },
+      pieCard('Session 5 h', k.five, 5 * 3600, k.now),
+      pieCard('Semaine', k.week, 7 * 86400, k.now),
+      m && pieCard(m.name, m, 7 * 86400, k.now)),
+    h('div', { class: 'dbars' },
+      deltaBar('Session 5 h', k.five, 5 * 3600, k.now),
+      deltaBar('Semaine', k.week, 7 * 86400, k.now),
+      m && deltaBar(m.name, m, 7 * 86400, k.now)),
+    weekVerdict(k),
     !compact && h('div', { class: 'p-sep' }),
   ];
 }

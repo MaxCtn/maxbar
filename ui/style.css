@@ -172,6 +172,7 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
   animation: pop-in 0.4s var(--bounce);
 }
 .delta.hot { color: var(--amber); background: rgba(245, 191, 82, 0.16); }
+.delta.minus { color: var(--green); background: rgba(68, 211, 154, 0.16); }
 .delta.crit { color: var(--red); background: rgba(242, 103, 95, 0.18); }
 @keyframes pop-in { from { opacity: 0; transform: scale(0.6); } }
 
@@ -405,13 +406,46 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 .chip-stat .v { font-size: 13px; font-weight: 600; margin-top: 2px; }
 .chip-stat .v.up { color: var(--claude); }
 
+/* Courbes du panneau Système (sans hauteur, le SVG prenait tout l'écran). */
 .spark { display: block; width: 100%; height: 38px; margin-top: 6px; }
 .spark polyline { fill: none; stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .spark polygon { opacity: 0.16; }
-.spark line, .spark .proj { vector-effect: non-scaling-stroke; }
-.spark .track { stroke: rgba(255, 255, 255, 0.08); stroke-width: 1; }
-.spark .proj { stroke-dasharray: 3 4; opacity: 0.55; }
-.spark .now { stroke-width: 6; stroke-linecap: round; }
+
+/* Delta Claude : où tu es (remplissage) et où tu devrais être (curseur). */
+.dbars { display: flex; flex-direction: column; gap: 11px; margin-top: 12px; }
+.dbar { position: relative; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.08); margin-top: 7px; }
+.dbar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--claude); }
+.dbar .gap { position: absolute; top: 0; bottom: 0; }
+.dbar .gap.plus { background: var(--red); border-radius: 0 4px 4px 0; }
+.dbar .gap.hot { background: var(--amber); border-radius: 0 4px 4px 0; }
+.dbar .gap.minus { background: repeating-linear-gradient(135deg, rgba(68, 211, 154, 0.55) 0 3px, transparent 3px 6px); }
+.dbar .cursor { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); box-shadow: 0 0 0 2px var(--glass); }
+.dbar-delta { font-size: 12px; font-weight: 650; color: var(--muted); }
+.dbar-delta.plus { color: var(--red); }
+.dbar-delta.hot { color: var(--amber); }
+.dbar-delta.minus { color: var(--green); }
+.dbar-legend { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--faint); margin-top: 6px; }
+.dbar-legend b { font-weight: 600; color: var(--muted); }
+
+.pies { display: flex; gap: 6px; }
+.pie-card { flex: 1; min-width: 0; padding: 12px 6px 10px; border-radius: 12px; background: var(--glass-2); text-align: center; }
+.pie { display: block; width: 58px; height: 58px; margin: 0 auto 8px; }
+.pie .rest { fill: rgba(255, 255, 255, 0.08); }
+.pie .part { fill: var(--claude); }
+.pie.warn .part { fill: var(--amber); }
+.pie.crit .part { fill: var(--red); }
+.pie.good .part { fill: var(--green); }
+.verdict { display: flex; align-items: center; gap: 12px; margin-top: 6px; padding: 12px; border-radius: 12px; background: var(--glass-2); }
+.verdict .pie { flex: none; margin: 0; }
+.verdict-txt { min-width: 0; }
+.verdict-k { font-size: 11px; color: var(--muted); }
+.verdict-v { font-size: 16px; font-weight: 650; margin-top: 1px; }
+.verdict.under .verdict-v { color: var(--green); }
+.verdict.over .verdict-v { color: var(--red); }
+.verdict-sub { font-size: 11px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+.pie-v { font-size: 17px; font-weight: 650; line-height: 1.1; }
+.pie-k { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.pie-reset { font-size: 10px; color: var(--faint); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* zone de notification */
 .tray-grid { display: grid; grid-template-columns: repeat(var(--cols, 5), 36px); gap: 2px; }
