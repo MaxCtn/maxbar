@@ -635,24 +635,41 @@ fn friendly(raw: &str, packaged: bool) -> String {
 fn in_use(cap: &str) -> Vec<(String, i64, String)> {
     let base = format!(r"{CONSENT}\{cap}");
     let mut out: Vec<(String, i64, String)> = Vec::new();
-    let mut check = |key: String, name: String, id: String| {
-        let start = reg_qword(&key, "LastUsedTimeStart").unwrap_or(0);
-        let stop = reg_qword(&key, "LastUsedTimeStop").unwrap_or(1);
-        if start > 0 && stop == 0 && !name.eq_ignore_ascii_case("maxbar") && !out.iter().any(|o| o.0 == name) {
+    // En cours d'utilisation : un début noté et pas encore de fin. Relu chaque seconde : le nom de l'app (lu
+    // dans son programme, coûteux) seulement pour celles-là, et une fois pour toutes.
+    let active = |key: &str| {
+        let start = reg_qword(key, "LastUsedTimeStart").unwrap_or(0);
+        let stop = reg_qword(key, "LastUsedTimeStop").unwrap_or(1);
+        (start > 0 && stop == 0).then_some(start)
+    };
+    let mut push = |start: u64, raw: &str, packaged: bool, id: String| {
+        let name = NAMES
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .entry(raw.to_string())
+            .or_insert_with(|| friendly(raw, packaged))
+            .clone();
+        if !name.eq_ignore_ascii_case("maxbar") && !out.iter().any(|o| o.0 == name) {
             out.push((name, filetime_ms(start as i64), id.to_lowercase()));
         }
     };
     for sub in subkeys(&base) {
         if sub == "NonPackaged" {
             for s2 in subkeys(&format!(r"{base}\NonPackaged")) {
-                check(format!(r"{base}\NonPackaged\{s2}"), friendly(&s2, false), s2.replace('#', "\\"));
+                if let Some(start) = active(&format!(r"{base}\NonPackaged\{s2}")) {
+                    push(start, &s2, false, s2.replace('#', "\\"));
+                }
             }
-        } else {
-            check(format!(r"{base}\{sub}"), friendly(&sub, true), sub.clone());
+        } else if let Some(start) = active(&format!(r"{base}\{sub}")) {
+            push(start, &sub, true, sub.clone());
         }
     }
     out
 }
+
+/// Noms des apps qui utilisent micro ou caméra, déjà lus.
+static NAMES: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
 fn filetime_ms(ft: i64) -> i64 {
     ft / 10_000 - 11_644_473_600_000

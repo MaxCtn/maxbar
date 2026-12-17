@@ -24,7 +24,8 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
@@ -373,7 +374,7 @@ fn link_icon(lnk: &str) -> Option<String> {
 }
 
 /// Remplace les `%VARIABLE%` d'un chemin.
-fn expand_env(s: &str) -> String {
+pub fn expand_env(s: &str) -> String {
     let mut parts = s.split('%');
     let mut out = parts.next().unwrap_or_default().to_string();
     while let Some(var) = parts.next() {
@@ -614,6 +615,55 @@ pub fn bring_to(hwnd: isize, bar: HWND) {
         }
         foreground(h);
     }
+}
+
+/// Menu d'une app du dock : réduit une fenêtre, ou la rouvre et la met devant.
+pub fn show(hwnd: isize, minimize: bool) {
+    let h = HWND(hwnd as *mut c_void);
+    unsafe {
+        if minimize {
+            let _ = ShowWindow(h, SW_MINIMIZE);
+        } else {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            foreground(h);
+        }
+    }
+}
+
+/// Processus d'une fenêtre : le vrai pour une app UWP, pas son hôte ApplicationFrameHost.
+pub fn pid_of(hwnd: isize) -> u32 {
+    unsafe { real_pid(HWND(hwnd as *mut c_void)) }
+}
+
+/// Peut-on forcer l'arrêt de ce processus ? Jamais l'Explorateur (c'est aussi le bureau et la barre de
+/// Windows), l'hôte des apps UWP (il les porte toutes) ni maxbar.
+pub fn killable(pid: u32) -> bool {
+    let exe = exe_path(pid).to_lowercase();
+    pid != 0
+        && pid != std::process::id()
+        && !exe.is_empty()
+        && !["\\explorer.exe", "\\applicationframehost.exe", "\\dwm.exe", "\\csrss.exe"].iter().any(|e| exe.ends_with(e))
+}
+
+/// Forcer l'arrêt : termine les processus de ces fenêtres (comme « Fin de tâche »).
+pub fn kill(hwnds: &[isize]) -> Result<(), String> {
+    let mut pids: Vec<u32> = hwnds.iter().map(|&h| pid_of(h)).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    if pids.iter().any(|&p| !killable(p)) {
+        return Err("application protégée".into());
+    }
+    for pid in pids {
+        unsafe {
+            let proc = OpenProcess(PROCESS_TERMINATE, false, pid).map_err(|e| e.message().to_string())?;
+            let done = TerminateProcess(proc, 1);
+            let _ = CloseHandle(proc);
+            done.map_err(|e| e.message().to_string())?;
+        }
+    }
+    Ok(())
 }
 
 pub fn close(hwnd: isize) {

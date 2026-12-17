@@ -1,12 +1,15 @@
 //! Touche Windows : ouvre le lanceur de maxbar à la place du menu Démarrer.
 //!
 //! Un hook clavier bas niveau suit la touche Win. Relâchée sans qu'aucune autre touche ni aucun clic ne soit
-//! survenu entre-temps, elle ouvre (ou referme) le lanceur ; Win+S l'ouvre en mode recherche. Les raccourcis
-//! dont maxbar a l'équivalent ouvrent maxbar et pas l'ancienne interface : Win+A (paramètres rapides), Win+N
-//! (agenda), Win+V (presse-papiers), Win+B (icônes cachées), Win+1…9 (apps du dock). Les touches volume et
-//! musique sont traitées par maxbar : plus de bandeau de volume Windows. Toutes les autres combinaisons
-//! passent intactes. Pour que Windows n'ouvre pas son propre menu, une frappe factice est glissée juste avant
-//! le relâchement : il croit alors à une combinaison.
+//! survenu entre-temps, elle ouvre (ou referme) le lanceur. Les raccourcis dont maxbar a l'équivalent ouvrent
+//! maxbar et pas l'ancienne interface : Win+S/Q (recherche), Win+R (exécuter), Win+X (menu système), Win+A
+//! (paramètres rapides), Win+N et Win+Maj+V (notifications), Win+W et Win+Alt+D (volet agenda et météo), Win+V
+//! (presse-papiers), Win+Ctrl+V (son), Win+B (icônes cachées), Win+P (projeter), Win+T (dock au clavier),
+//! Win+Espace (clavier suivant), Win+1…9 (apps du dock ; avec Maj : nouvelle fenêtre, Ctrl : fenêtre
+//! suivante, Alt : menu de l'app) et Ctrl+Échap (lanceur). Les touches volume et musique sont traitées par
+//! maxbar : plus de bandeau de volume Windows. Toutes les autres combinaisons passent intactes. Pour que
+//! Windows n'ouvre pas son propre menu, une frappe factice est glissée juste avant le relâchement : il croit
+//! alors à une combinaison.
 //!
 //! Windows retire sans prévenir un hook qui tarde à répondre : le callback ne manipule que des atomiques et
 //! délègue tout le reste. En plein écran (jeu, vidéo, sur n'importe quel écran) ou si la fonction est désactivée,
@@ -25,9 +28,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CAPITAL,
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, MOUSEINPUT, VIRTUAL_KEY, VK_A, VK_B, VK_CONTROL, VK_LWIN, VK_MEDIA_NEXT_TRACK,
-    VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_N, VK_RWIN, VK_S, VK_SHIFT, VK_V, VK_VOLUME_DOWN,
-    VK_VOLUME_MUTE, VK_VOLUME_UP,
+    KEYEVENTF_KEYUP, MOUSEINPUT, VIRTUAL_KEY, VK_A, VK_B, VK_CONTROL, VK_D, VK_ESCAPE, VK_LWIN,
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_N, VK_P, VK_Q, VK_R, VK_RWIN, VK_S,
+    VK_SHIFT, VK_SPACE, VK_T, VK_V, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, VK_W, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, IsIconic, IsWindow, KillTimer, PeekMessageW, PostThreadMessageW,
@@ -36,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_TIMER, WM_USER, WM_XBUTTONDOWN,
 };
 
-use crate::{appbar, audio, media, tasks};
+use crate::{appbar, audio, keyboard, media, tasks};
 
 /// Signature de nos propres frappes injectées (dwExtraInfo) : le hook les laisse passer sans les compter.
 const TAG: usize = 0x6D61_7862;
@@ -64,8 +67,25 @@ const QUICK: u8 = 3;
 const DRAWER: u8 = 4;
 const CLIP: u8 = 5;
 const TRAY: u8 = 6;
-/// Win+1 à Win+9 : `DOCK + n - 1`.
+const RUN: u8 = 7;
+const SYSMENU: u8 = 8;
+const PROJECT: u8 = 9;
+/// Win+1 à Win+9 : `DOCK + n - 1` ; avec Maj (nouvelle fenêtre), Ctrl (fenêtre suivante), Alt (menu de l'app).
 const DOCK: u8 = 10;
+const DOCK_NEW: u8 = 20;
+const DOCK_NEXT: u8 = 30;
+const DOCK_MENU: u8 = 40;
+const DOCK_END: u8 = 50;
+const AGENDA: u8 = 50;
+const DOCK_NAV: u8 = 51;
+const SOUND: u8 = 52;
+const LANG_NEXT: u8 = 53;
+const LANG_PREV: u8 = 54;
+
+/// Touches de modification, en bits pour `win_action`.
+const CTRL: u8 = 1;
+const SHIFT: u8 = 2;
+const ALT: u8 = 4;
 
 /// Touches musique, en bits de `MEDIA`.
 const M_TOGGLE: u8 = 1;
@@ -148,12 +168,34 @@ fn serve(app: AppHandle) {
         if request == 0 || appbar::fullscreen_anywhere() {
             continue;
         }
-        // Win+chiffre : le dock de la barre principale, dans l'ordre affiché (comme Windows).
-        if request >= DOCK {
+        // Win+Espace : disposition suivante de la fenêtre active, sans lui prendre le focus (l'îlot l'annonce).
+        if request == LANG_NEXT || request == LANG_PREV {
+            if keyboard::cycle(if request == LANG_NEXT { 1 } else { -1 }) <= 1 {
+                if let Some((label, _)) = appbar::launcher_bar() {
+                    let _ = app.emit("hotkey", serde_json::json!({ "action": "lang-single", "label": label }));
+                }
+            }
+            continue;
+        }
+        // Win(+Maj, Ctrl ou Alt)+chiffre : le dock de la barre principale, dans l'ordre affiché (comme Windows).
+        if (DOCK..DOCK_END).contains(&request) {
             let label = appbar::shown_labels().into_iter().min_by_key(|l| l != appbar::MAIN);
             if let Some(label) = label {
-                let index = request - DOCK;
-                let _ = app.emit("hotkey", serde_json::json!({ "action": "dock", "index": index, "label": label }));
+                let (mode, base) = match request {
+                    r if r >= DOCK_MENU => ("menu", DOCK_MENU),
+                    r if r >= DOCK_NEXT => ("next", DOCK_NEXT),
+                    r if r >= DOCK_NEW => ("new", DOCK_NEW),
+                    _ => ("open", DOCK),
+                };
+                // Le menu de l'app se parcourt au clavier : la barre prend le focus.
+                if mode == "menu" {
+                    if let Some((bar, _)) = appbar::bar_window(&label) {
+                        bring_to_front(bar);
+                    }
+                }
+                let index = request - base;
+                let payload = serde_json::json!({ "action": "dock", "mode": mode, "index": index, "label": label });
+                let _ = app.emit("hotkey", payload);
             }
             continue;
         }
@@ -163,13 +205,19 @@ fn serve(app: AppHandle) {
         let action = match request {
             TOGGLE => "toggle",
             SEARCH => "search",
+            RUN => "run",
             QUICK => "quick",
             DRAWER => "drawer",
+            AGENDA => "agenda",
             CLIP => "clip",
             TRAY => "tray",
+            SYSMENU => "sysmenu",
+            PROJECT => "project",
+            DOCK_NAV => "docknav",
+            SOUND => "sound",
             _ => continue,
         };
-        if request == TOGGLE || request == SEARCH {
+        if matches!(request, TOGGLE | SEARCH | RUN) {
             let _ = app.emit("launcher", serde_json::json!({ "mode": action, "label": label }));
         } else {
             let _ = app.emit("hotkey", serde_json::json!({ "action": action, "label": label }));
@@ -344,19 +392,48 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 }
 
 /// Bit d'une touche de 0 à Z dans `EATEN`.
+/// Bit de `EATEN` d'une touche qu'on peut avaler : 0 à Z, Espace, Échap.
 fn eaten_bit(vk: u32) -> Option<u64> {
-    (0x30..=0x5A).contains(&vk).then(|| 1u64 << (vk - 0x30))
+    match vk {
+        0x30..=0x5A => Some(1u64 << (vk - 0x30)),
+        0x20 => Some(1 << 43),
+        0x1B => Some(1 << 44),
+        _ => None,
+    }
 }
 
-/// Raccourci Win+touche repris par maxbar.
-fn win_action(vk: u32) -> Option<u8> {
-    match VIRTUAL_KEY(vk as u16) {
-        VK_S => Some(SEARCH),
-        VK_A => Some(QUICK),
-        VK_N => Some(DRAWER),
-        VK_V => Some(CLIP),
-        VK_B => Some(TRAY),
-        _ if (0x31..=0x39).contains(&vk) => Some(DOCK + (vk - 0x31) as u8),
+/// Ctrl, Maj et Alt tenues, en bits.
+fn mods() -> u8 {
+    (is_down(VK_CONTROL) as u8 * CTRL) | (is_down(VK_SHIFT) as u8 * SHIFT) | (is_down(VK_MENU) as u8 * ALT)
+}
+
+/// Raccourci Win(+Ctrl, Maj ou Alt)+touche repris par maxbar. Les autres (Win+Maj+S, Win+Ctrl+D, Win+E,
+/// Win+L, Win+flèches...) restent à Windows.
+fn win_action(vk: u32, mods: u8) -> Option<u8> {
+    if (0x31..=0x39).contains(&vk) {
+        let n = (vk - 0x31) as u8;
+        return match mods {
+            0 => Some(DOCK + n),
+            SHIFT => Some(DOCK_NEW + n),
+            CTRL => Some(DOCK_NEXT + n),
+            ALT => Some(DOCK_MENU + n),
+            _ => None, // Ctrl+Maj (en administrateur) : laissé à Windows
+        };
+    }
+    match (VIRTUAL_KEY(vk as u16), mods) {
+        (VK_S | VK_Q, 0) => Some(SEARCH),
+        (VK_R, 0) => Some(RUN),
+        (VK_X, 0) => Some(SYSMENU),
+        (VK_A, 0) => Some(QUICK),
+        (VK_N, 0) | (VK_V, SHIFT) => Some(DRAWER),
+        (VK_W, 0) | (VK_D, ALT) => Some(AGENDA),
+        (VK_V, 0) => Some(CLIP),
+        (VK_V, CTRL) => Some(SOUND),
+        (VK_B, 0) => Some(TRAY),
+        (VK_P, 0) => Some(PROJECT),
+        (VK_T, 0) => Some(DOCK_NAV),
+        (VK_SPACE, 0) => Some(LANG_NEXT),
+        (VK_SPACE, SHIFT) => Some(LANG_PREV),
         _ => None,
     }
 }
@@ -424,19 +501,27 @@ fn on_key(k: &KBDLLHOOKSTRUCT) -> bool {
     let physical = !k.flags.contains(LLKHF_INJECTED);
     let state = STATE.load(Relaxed);
 
-    if let (Some(bit), Some(action), true, false) = (bit, win_action(vk), physical, up) {
+    if let (Some(bit), true, false) = (bit, physical, up) {
         if EATEN.load(Relaxed) & bit != 0 {
             return true; // répétition automatique d'une touche avalée
         }
-        // Avec Maj, Ctrl ou Alt, ce n'est plus le même raccourci (Win+Maj+S : capture d'écran). Touche déjà
+        // Ctrl+Échap : le menu Démarrer de Windows, remplacé par le lanceur (Ctrl+Maj+Échap reste à Windows).
+        if vk == VK_ESCAPE.0 as u32 && state == IDLE && !win_down() && mods() == CTRL {
+            EATEN.fetch_or(bit, Relaxed);
+            request(TOGGLE);
+            return true;
+        }
+        // Ctrl, Maj ou Alt changent le raccourci (Win+Maj+S : capture d'écran, laissée à Windows). Touche déjà
         // enfoncée (état d'avant cette frappe) : répétition d'un appui antérieur à Win, que l'appli a reçu ;
         // avaler son relâchement la laisserait enfoncée.
-        if state != IDLE && win_down() && !modifiers_down() && !is_down(VIRTUAL_KEY(vk as u16)) {
-            EATEN.fetch_or(bit, Relaxed);
-            enter(CHORD, state);
-            mask_start_menu();
-            request(action);
-            return true;
+        if state != IDLE && win_down() && !is_down(VIRTUAL_KEY(vk as u16)) {
+            if let Some(action) = win_action(vk, mods()) {
+                EATEN.fetch_or(bit, Relaxed);
+                enter(CHORD, state);
+                mask_start_menu();
+                request(action);
+                return true;
+            }
         }
     }
     if physical && is_win(vk) {

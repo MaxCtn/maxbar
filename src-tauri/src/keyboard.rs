@@ -76,6 +76,18 @@ fn installed() -> Vec<isize> {
     }
 }
 
+/// Win+Espace : disposition suivante (`step` = 1) ou précédente (-1) de la fenêtre active, sans lui prendre
+/// le focus. Rend le nombre de dispositions installées.
+pub fn cycle(step: i32) -> usize {
+    let list = installed();
+    if list.len() > 1 {
+        let cur = current();
+        let i = list.iter().position(|&id| id == cur).unwrap_or(0) as i32;
+        select(list[(i + step).rem_euclid(list.len() as i32) as usize]);
+    }
+    list.len()
+}
+
 pub fn select(id: isize) {
     unsafe {
         let _ = PostMessageW(Some(target()), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(id));

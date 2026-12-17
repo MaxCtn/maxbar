@@ -50,13 +50,6 @@ struct TrayItems {
     autostart: CheckMenuItem<Wry>,
 }
 
-/// Contexte du dernier menu clic droit ouvert sur une icône.
-struct TaskMenu {
-    path: String,
-    hwnds: Vec<isize>,
-}
-static TASK_MENU: Mutex<Option<TaskMenu>> = Mutex::new(None);
-
 /// Publie un état vers l'interface, seulement s'il a changé.
 pub fn publish<T: serde::Serialize>(app: &AppHandle, topic: &str, payload: &T) {
     let Ok(value) = serde_json::to_value(payload) else { return };
@@ -269,42 +262,57 @@ fn shortcut(name: String) {
 }
 
 #[tauri::command]
-fn task_menu(
-    app: AppHandle,
-    window: WebviewWindow,
-    path: String,
-    hwnds: Vec<isize>,
-    titles: Vec<String>,
-) -> Result<(), String> {
-    let menu = build_task_menu(&app, &path, &hwnds, &titles).map_err(|e| e.to_string())?;
-    *TASK_MENU.lock().unwrap() = Some(TaskMenu { path, hwnds });
-    window.popup_menu(&menu).map_err(|e| e.to_string())
+fn toggle_pin(app: AppHandle, path: String) {
+    update_config(&app, |c| {
+        let before = c.pinned.len();
+        c.pinned.retain(|p| !p.eq_ignore_ascii_case(&path));
+        if c.pinned.len() == before {
+            c.pinned.push(path);
+        }
+    });
 }
 
-fn build_task_menu(app: &AppHandle, path: &str, hwnds: &[isize], titles: &[String]) -> tauri::Result<Menu<Wry>> {
-    let pinned = current_config(app).pinned.iter().any(|p| p.eq_ignore_ascii_case(path));
-    let menu = Menu::new(app)?;
-    for (h, t) in hwnds.iter().zip(titles).take(12) {
-        let mut label: String = t.chars().take(60).collect();
-        if t.chars().count() > 60 {
-            label.push('…');
-        }
-        menu.append(&MenuItem::with_id(app, format!("act:{h}"), label.replace('&', "&&"), true, None::<&str>)?)?;
-    }
-    if !hwnds.is_empty() {
-        menu.append(&PredefinedMenuItem::separator(app)?)?;
-    }
-    if !path.is_empty() {
-        let open = if hwnds.is_empty() { "Ouvrir" } else { "Nouvelle fenêtre" };
-        menu.append(&MenuItem::with_id(app, "ctx:new", open, true, None::<&str>)?)?;
-        let pin = if pinned { "Désépingler" } else { "Épingler à la barre" };
-        menu.append(&MenuItem::with_id(app, "ctx:pin", pin, true, None::<&str>)?)?;
-    }
-    if !hwnds.is_empty() {
-        let close = if hwnds.len() > 1 { "Fermer toutes les fenêtres" } else { "Fermer la fenêtre" };
-        menu.append(&MenuItem::with_id(app, "ctx:close", close, true, None::<&str>)?)?;
-    }
-    Ok(menu)
+/// Menu d'une app du dock : réduire une fenêtre, ou la rouvrir devant.
+#[tauri::command]
+fn window_show(hwnd: isize, minimize: bool) {
+    tasks::show(hwnd, minimize);
+}
+
+/// Menu d'une app du dock : « Forcer l'arrêt ».
+#[tauri::command]
+async fn kill_app(hwnds: Vec<isize>) -> Result<(), String> {
+    tasks::kill(&hwnds)
+}
+
+/// Ce que le menu d'une app montre en plus : son volume, si elle a du son, et si on peut forcer son arrêt.
+#[tauri::command]
+async fn app_extra(hwnds: Vec<isize>) -> Value {
+    let pids: Vec<u32> = hwnds.iter().map(|&h| tasks::pid_of(h)).filter(|&p| p != 0).collect();
+    let mut exes: Vec<String> = pids.iter().map(|&p| tasks::exe_path(p).to_lowercase()).collect();
+    exes.retain(|e| !e.is_empty());
+    let killable = !pids.is_empty() && pids.iter().all(|&p| tasks::killable(p));
+    let audio = if exes.is_empty() { None } else { audio::app_level(exes) };
+    serde_json::json!({
+        "killable": killable,
+        "audio": audio.map(|(key, level, muted)| serde_json::json!({ "key": key, "level": level, "muted": muted })),
+    })
+}
+
+/// Win+R : exécute une commande comme la boîte « Exécuter ».
+#[tauri::command]
+async fn run_command(cmd: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || sys::run(&cmd)).await.map_err(|e| e.to_string())?
+}
+
+/// Win+P : disposition actuelle des écrans.
+#[tauri::command]
+fn display_mode() -> Option<&'static str> {
+    sys::display_mode()
+}
+
+#[tauri::command]
+async fn set_display_mode(mode: String) -> Result<(), String> {
+    sys::set_display_mode(&mode)
 }
 
 // ---------------------------------------------------------------------- menus
@@ -364,25 +372,7 @@ fn on_menu(app: &AppHandle, id: &str) {
             sys::set_autostart(!sys::autostart_enabled());
             sync_tray(app);
         }
-        "ctx:new" | "ctx:pin" | "ctx:close" => {
-            let Some(ctx) = TASK_MENU.lock().unwrap().take() else { return };
-            match id {
-                "ctx:new" => sys::open(&ctx.path),
-                "ctx:close" => ctx.hwnds.iter().for_each(|&h| tasks::close(h)),
-                _ => update_config(app, |c| {
-                    let before = c.pinned.len();
-                    c.pinned.retain(|p| !p.eq_ignore_ascii_case(&ctx.path));
-                    if c.pinned.len() == before {
-                        c.pinned.push(ctx.path);
-                    }
-                }),
-            }
-        }
-        other => {
-            if let Some(h) = other.strip_prefix("act:").and_then(|s| s.parse().ok()) {
-                tasks::activate(h);
-            }
-        }
+        _ => {}
     }
 }
 
@@ -530,7 +520,14 @@ fn main() {
             timer_pause,
             chime,
             shortcut,
-            task_menu,
+            toggle_pin,
+            window_show,
+            kill_app,
+            app_extra,
+            run_command,
+            display_mode,
+            set_display_mode,
+            stats::stats_detail,
             launcher::launcher_apps,
             launcher::launcher_refresh,
             launcher::launcher_launch,

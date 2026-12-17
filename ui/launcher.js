@@ -547,6 +547,34 @@
     };
   }
 
+  // ------------------------------------------------------------ Win+R : exécuter
+  // Comme la boîte « Exécuter » : programme avec ses arguments, dossier, document, adresse, `%VARIABLE%`,
+  // `shell:`... La dernière commande revient pré-remplie ; les précédentes restent proposées.
+  const RUN_KEY = 'maxbar.run';
+  const RUN_PH = 'Exécuter : programme, dossier, document ou adresse';
+  const SEARCH_PH = 'Rechercher des applications, réglages, fichiers…';
+  /** Ce qui ressemble à une commande plutôt qu'à une recherche : chemin, variable, adresse, programme. */
+  const COMMANDISH = /^(?:[a-z]:[\\/]|\\\\|%|~[\\/]|shell:|ms-[a-z-]+:|[a-z][a-z0-9+.-]*:\/\/)|\.(?:exe|msc|cpl|bat|cmd|ps1|lnk|vbs)\b/i;
+  const runHistory = () => { try { return JSON.parse(localStorage.getItem(RUN_KEY)) || []; } catch { return []; } };
+
+  function runItem(raw, key = 'run') {
+    const q = raw.trim();
+    const pre = 'Exécuter « ';
+    return {
+      key, title: `${pre}${q} »`, hl: [pre.length, q.length],
+      sub: key === 'run' ? 'Programme, dossier, document ou adresse' : 'Déjà exécuté',
+      glyph: G.terminal, tint: 'var(--violet)', hint: 'Exécuter',
+      run: () => runCommand(q),
+    };
+  }
+
+  function runCommand(q) {
+    closeAll();
+    const list = [q, ...runHistory().filter((c) => c.toLowerCase() !== q.toLowerCase())].slice(0, 12);
+    try { localStorage.setItem(RUN_KEY, JSON.stringify(list)); } catch { /* stockage plein : sans historique */ }
+    invoke('run_command', { cmd: q }).catch(() => showToast({ icon: I.close, label: `Introuvable : ${q}` }, 2400));
+  }
+
   function filesItem(raw) {
     const q = raw.trim();
     const pre = 'Rechercher « ';
@@ -611,12 +639,16 @@
     const calc = calcItem(raw);
     const timer = timerItem(raw);
     const web = webItem(raw);
+    const cmd = raw.trim() && (L.run || COMMANDISH.test(raw.trim())) ? runItem(raw) : null;
+    const typed = norm(raw.trim());
+    const past = L.run ? runHistory().filter((c) => norm(c) !== typed && norm(c).includes(typed)).slice(0, 5).map((c) => runItem(c, `run:${c}`)) : [];
     const top = [apps[0], wins[0], sets[0], recs[0]].filter(Boolean).sort(byScore)[0];
-    const best = timer?.strong ? timer.it : calc?.strong ? calc.it : top?.it || timer?.it || calc?.it || web;
+    const best = cmd || (timer?.strong ? timer.it : calc?.strong ? calc.it : top?.it || timer?.it || calc?.it || web);
     const pick = (list, n) => list.map((x) => x.it).filter((it) => it !== best).slice(0, n);
     return {
       best,
       groups: [
+        ['Déjà exécuté', past],
         ['Applications', pick(apps, LIMIT.app)],
         ['Fenêtres ouvertes', pick(wins, LIMIT.win)],
         ['Paramètres', pick(sets, LIMIT.set)],
@@ -1036,7 +1068,7 @@
   function build() {
     const input = h('input', {
       class: 'lx-input', type: 'text', spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Rechercher',
-      placeholder: 'Rechercher des applications, réglages, fichiers…',
+      placeholder: SEARCH_PH,
     });
     const clear = h('button', { class: 'lx-clear', tabindex: '-1', 'aria-label': 'Effacer la recherche', hidden: true }, icon(G.close));
     const field = h('label', { class: 'lx-field lx-anim', style: '--i:0' }, h('span', { class: 'lx-glass' }, icon(G.search)), input, clear);
@@ -1245,6 +1277,8 @@
   }
 
   function reset() {
+    L.run = false;
+    ui.input.placeholder = SEARCH_PH;
     L.query = '';
     L.view = 'home';
     L.selKey = null;
@@ -1275,9 +1309,10 @@
       if (!L.stateReady) loadState();
       loadRecent();
       refresh();
+      if (L.pendingRun) startRun();
     },
     open() {
-      focusInput();
+      focusInput(L.run);
       invoke('launcher_refresh').catch(() => {});
     },
     close() {
@@ -1296,6 +1331,21 @@
     openPop('launcher', start);
   };
   const openSearch = () => (pop.name === 'launcher' ? focusInput(true) : openPop('launcher', start));
+  /** Win+R : le lanceur en mode « Exécuter », la dernière commande pré-remplie et sélectionnée. */
+  function startRun() {
+    L.pendingRun = false;
+    L.run = true;
+    ui.input.placeholder = RUN_PH;
+    setQuery(runHistory()[0] || '');
+    focusInput(true);
+  }
+  const openRun = () => {
+    if (pop.name === 'launcher') return startRun();
+    L.pendingRun = true;
+    openPop('launcher', start);
+  };
+  // Menu système (Win+X) : Rechercher, Exécuter.
+  window.openLauncher = (mode) => (mode === 'run' ? openRun() : mode === 'search' ? openSearch() : toggle());
 
   start.addEventListener('click', toggle);
   start.addEventListener('pointerenter', prefetch);
@@ -1314,6 +1364,7 @@
     const { mode, label } = typeof e.payload === 'string' ? { mode: e.payload } : e.payload || {};
     if (label && label !== LABEL) return;
     if (mode === 'search') openSearch();
+    else if (mode === 'run') openRun();
     else toggle();
   });
   listen('launcher-index', () => {

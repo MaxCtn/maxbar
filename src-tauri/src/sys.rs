@@ -20,11 +20,103 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::Devices::Display::{
+    GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_TOPOLOGY_CLONE, DISPLAYCONFIG_TOPOLOGY_EXTEND, DISPLAYCONFIG_TOPOLOGY_EXTERNAL,
+    DISPLAYCONFIG_TOPOLOGY_ID, DISPLAYCONFIG_TOPOLOGY_INTERNAL, QDC_DATABASE_CURRENT, SDC_APPLY, SDC_TOPOLOGY_CLONE,
+    SDC_TOPOLOGY_EXTEND, SDC_TOPOLOGY_EXTERNAL, SDC_TOPOLOGY_INTERNAL,
+};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Shell::{ShellExecuteExW, ShellExecuteW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
 use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, SW_SHOWNORMAL};
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("maxbar");
+
+/// Win+R : comme la boîte « Exécuter » de Windows. Programme (avec ses arguments), dossier, document, adresse
+/// web, `shell:` ou `ms-settings:`, variables `%…%`.
+pub fn run(cmd: &str) -> Result<(), String> {
+    let cmd = crate::tasks::expand_env(cmd.trim());
+    if cmd.is_empty() {
+        return Err("commande vide".into());
+    }
+    // Un chemin qui existe tel quel (espaces compris) ; sinon le programme, puis ses arguments.
+    let (file, params) = if std::path::Path::new(&cmd).exists() {
+        (cmd.clone(), String::new())
+    } else if let Some(rest) = cmd.strip_prefix('"') {
+        match rest.split_once('"') {
+            Some((f, p)) => (f.to_string(), p.trim().to_string()),
+            None => (rest.to_string(), String::new()),
+        }
+    } else {
+        match cmd.split_once(char::is_whitespace) {
+            Some((f, p)) => (f.to_string(), p.trim().to_string()),
+            None => (cmd.clone(), String::new()),
+        }
+    };
+    let (f, p) = (wide(&file), wide(&params));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // Pas de boîte d'erreur de Windows : c'est maxbar qui dit « introuvable ».
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(f.as_ptr()),
+        lpParameters: if params.is_empty() { PCWSTR::null() } else { PCWSTR(p.as_ptr()) },
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        ShellExecuteExW(&mut info).map_err(|e| e.message().to_string())
+    }
+}
+
+const TOPOLOGIES: [(&str, DISPLAYCONFIG_TOPOLOGY_ID); 4] = [
+    ("internal", DISPLAYCONFIG_TOPOLOGY_INTERNAL),
+    ("clone", DISPLAYCONFIG_TOPOLOGY_CLONE),
+    ("extend", DISPLAYCONFIG_TOPOLOGY_EXTEND),
+    ("external", DISPLAYCONFIG_TOPOLOGY_EXTERNAL),
+];
+
+/// Win+P : disposition actuelle des écrans (« internal », « clone », « extend » ou « external »).
+pub fn display_mode() -> Option<&'static str> {
+    unsafe {
+        let (mut np, mut nm) = (0u32, 0u32);
+        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut np, &mut nm) != ERROR_SUCCESS {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+        let mut topology = DISPLAYCONFIG_TOPOLOGY_ID::default();
+        let r = QueryDisplayConfig(
+            QDC_DATABASE_CURRENT,
+            &mut np,
+            paths.as_mut_ptr(),
+            &mut nm,
+            modes.as_mut_ptr(),
+            Some(&mut topology),
+        );
+        if r != ERROR_SUCCESS {
+            return None;
+        }
+        TOPOLOGIES.iter().find(|(_, t)| *t == topology).map(|(name, _)| *name)
+    }
+}
+
+/// Win+P : PC seul, dupliquer, étendre ou second écran seul (comme le volet « Projeter » de Windows).
+pub fn set_display_mode(mode: &str) -> Result<(), String> {
+    let flag = match mode {
+        "internal" => SDC_TOPOLOGY_INTERNAL,
+        "clone" => SDC_TOPOLOGY_CLONE,
+        "extend" => SDC_TOPOLOGY_EXTEND,
+        "external" => SDC_TOPOLOGY_EXTERNAL,
+        _ => return Err("disposition inconnue".into()),
+    };
+    match unsafe { SetDisplayConfig(None, None, SDC_APPLY | flag) } {
+        0 => Ok(()),
+        r => Err(format!("erreur {r}")),
+    }
+}
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()

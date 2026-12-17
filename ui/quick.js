@@ -838,6 +838,8 @@
       renderSys(S.stats);
     },
     open() {
+      // Processeur, mémoire, GPU : mesurés finement seulement volet ouvert (stats.rs).
+      invoke('stats_detail', { on: true }).catch(() => {});
       refreshNet();
       Q.scanning = true;
       refreshWifi(true);
@@ -851,6 +853,7 @@
       );
     },
     close() {
+      invoke('stats_detail', { on: false }).catch(() => {});
       Q.open = false;
       Q.gen++;
       // clearTimeout annule aussi bien les intervalles que les délais.

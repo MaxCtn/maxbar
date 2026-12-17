@@ -136,6 +136,29 @@ const I = {
   play: '<svg viewBox="0 0 20 20"><path d="M6.6 4.6v10.8L15.4 10z"/></svg>',
   stop: '<svg viewBox="0 0 20 20"><rect x="5.4" y="5.4" width="9.2" height="9.2" rx="1.6"/></svg>',
   close: '<svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>',
+  prev: '<svg viewBox="0 0 20 20"><path d="M5 4.5v11M15.5 4.8 7.6 10l7.9 5.2z"/></svg>',
+  next: '<svg viewBox="0 0 20 20"><path d="M15 4.5v11M4.5 4.8 12.4 10l-7.9 5.2z"/></svg>',
+  minimize: '<svg viewBox="0 0 20 20" class="stroke"><path d="M5 13.5h10"/></svg>',
+  restore: '<svg viewBox="0 0 20 20" class="stroke"><rect x="3.6" y="6.4" width="10" height="10" rx="2"/><path d="M6.6 6.4V5.2c0-.9.7-1.6 1.6-1.6h6.6c.9 0 1.6.7 1.6 1.6v6.6c0 .9-.7 1.6-1.6 1.6h-1.2"/></svg>',
+  window: '<svg viewBox="0 0 20 20" class="stroke"><rect x="2.8" y="4" width="14.4" height="12" rx="2"/><path d="M2.8 7.6h14.4"/></svg>',
+  newWin: '<svg viewBox="0 0 20 20" class="stroke"><rect x="2.8" y="4" width="14.4" height="12" rx="2"/><path d="M10 7.4v5.2M7.4 10h5.2"/></svg>',
+  incognito: '<svg viewBox="0 0 20 20" class="stroke"><path d="M2.8 9.4h14.4M5.4 9.4l1.4-4.2c.2-.6.8-.9 1.4-.7L10 5l1.8-.5c.6-.2 1.2.1 1.4.7l1.4 4.2"/><circle cx="6.6" cy="13.4" r="2.3"/><circle cx="13.4" cy="13.4" r="2.3"/><path d="M8.9 13.1a1.8 1.8 0 0 1 2.2 0"/></svg>',
+  folder: '<svg viewBox="0 0 20 20" class="stroke"><path d="M2.8 6.2c0-.9.7-1.6 1.6-1.6h3.4l1.6 1.8h6.2c.9 0 1.6.7 1.6 1.6v6.6c0 .9-.7 1.6-1.6 1.6H4.4c-.9 0-1.6-.7-1.6-1.6z"/></svg>',
+  here: '<svg viewBox="0 0 20 20" class="stroke"><rect x="2.6" y="3.6" width="14.8" height="10" rx="1.8"/><path d="M7 17h6M6.6 8.6h5.8M10.4 6.4l2.2 2.2-2.2 2.2"/></svg>',
+  unpin: '<svg viewBox="0 0 20 20" class="stroke"><path d="M10 17.4s5.4-4.9 5.4-9.2a5.4 5.4 0 0 0-10.8 0c0 4.3 5.4 9.2 5.4 9.2z"/><path d="m3.6 3.6 12.8 12.8"/></svg>',
+  kill: '<svg viewBox="0 0 20 20" class="stroke"><circle cx="10" cy="10" r="7"/><path d="m7.6 7.6 4.8 4.8m0-4.8-4.8 4.8"/></svg>',
+  power: '<svg viewBox="0 0 20 20" class="stroke"><path d="M10 3v6.4"/><path d="M6.2 5.4a6 6 0 1 0 7.6 0"/></svg>',
+  lock: '<svg viewBox="0 0 20 20" class="stroke"><rect x="4.4" y="8.8" width="11.2" height="8.2" rx="2"/><path d="M7 8.8V6.6a3 3 0 0 1 6 0v2.2"/></svg>',
+  logout: '<svg viewBox="0 0 20 20" class="stroke"><path d="M8 3.8H5.4c-.9 0-1.6.7-1.6 1.6v9.2c0 .9.7 1.6 1.6 1.6H8M12.4 6.4 16 10l-3.6 3.6M16 10H7.8"/></svg>',
+  restart: '<svg viewBox="0 0 20 20" class="stroke"><path d="M16 10a6 6 0 1 1-1.8-4.3M16.2 3.4v3.4h-3.4"/></svg>',
+  terminal: '<svg viewBox="0 0 20 20" class="stroke"><rect x="2.8" y="3.8" width="14.4" height="12.4" rx="2"/><path d="m6 8 2.4 2L6 12M10.2 12.4h3.8"/></svg>',
+  apps: '<svg viewBox="0 0 20 20" class="stroke"><rect x="3.4" y="3.4" width="5.2" height="5.2" rx="1.3"/><rect x="11.4" y="3.4" width="5.2" height="5.2" rx="1.3"/><rect x="3.4" y="11.4" width="5.2" height="5.2" rx="1.3"/><rect x="11.4" y="11.4" width="5.2" height="5.2" rx="1.3"/></svg>',
+  run: '<svg viewBox="0 0 20 20" class="stroke"><path d="M3.6 10h11.2M10.8 5.8 15 10l-4.2 4.2"/></svg>',
+  search: '<svg viewBox="0 0 20 20" class="stroke"><circle cx="8.6" cy="8.6" r="5.2"/><path d="m12.6 12.6 4 4"/></svg>',
+  desktop: '<svg viewBox="0 0 20 20" class="stroke"><rect x="2.6" y="3.6" width="14.8" height="10" rx="1.8"/><path d="M7 17h6M10 13.6V17"/></svg>',
+  chip: '<svg viewBox="0 0 20 20" class="stroke"><rect x="5" y="5" width="10" height="10" rx="1.6"/><path d="M8 2.6V5M12 2.6V5M8 15v2.4M12 15v2.4M2.6 8H5M2.6 12H5M15 8h2.4M15 12h2.4"/></svg>',
+  battery: '<svg viewBox="0 0 20 20" class="stroke"><rect x="2.6" y="6" width="13" height="8" rx="2"/><path d="M17.4 8.6v2.8M5.4 8.8v2.4M8 8.8v2.4"/></svg>',
+  info: '<svg viewBox="0 0 20 20" class="stroke"><circle cx="10" cy="10" r="7"/><path d="M10 9v4.6M10 6.4v.1"/></svg>',
 };
 
 /** Niveau de batterie : vert, orange sous 50 %, rouge sous 20 %. Branchée : vert, avec l'éclair dessiné. */
@@ -269,9 +292,12 @@ function appButton(item) {
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       hidePeek();
-      const it = el._item;
-      invoke('task_menu', { path: it.path, hwnds: it.wins.map((w) => w.hwnd), titles: it.wins.map((w) => w.title) });
+      // Touche Menu ou Maj+F10 sur l'icône (Win+T) : le menu se parcourt au clavier.
+      openAppMenu(el._item, el, e.button !== 2);
     });
+    // Dock parcouru au clavier (Win+T) : les aperçus suivent l'icône sélectionnée.
+    el.addEventListener('focus', () => { if (el.matches(':focus-visible')) peekEnter(el); });
+    el.addEventListener('blur', peekLeave);
     if (dockReady) {
       el.classList.add('enter');
       setTimeout(() => el.classList.remove('enter'), 500);
@@ -364,6 +390,100 @@ function onAppClick(item, el) {
   if (wins.length === 1) return invoke('activate', { hwnd: wins[0].hwnd });
   const i = wins.findIndex((w) => w.hwnd === S.tasks.active);
   invoke('activate', { hwnd: (i < 0 ? wins[0] : wins[(i + 1) % wins.length]).hwnd });
+}
+
+/** Win+Ctrl+chiffre : la fenêtre suivante de l'app, sans jamais la réduire (comme Windows). */
+function cycleApp(item, el) {
+  const wins = (S.tasks?.windows || []).filter((w) => w.key === item.key);
+  if (!wins.length) return item.path && launch(item, el);
+  const i = wins.findIndex((w) => w.hwnd === S.tasks.active);
+  invoke('window_show', { hwnd: wins[(i + 1) % wins.length].hwnd, minimize: false });
+}
+
+/** Win+T : le dock se parcourt au clavier (flèches, Entrée, Menu ou flèche haut pour le menu de l'app, Échap). */
+function dockNav() {
+  closeAll();
+  const els = [...$('dock').querySelectorAll('.app')];
+  if (!els.length) return;
+  const i = els.indexOf(document.activeElement);
+  els[(i + 1) % els.length].focus({ preventScroll: true });
+}
+
+function onDockKey(e) {
+  const els = [...$('dock').querySelectorAll('.app')];
+  const i = els.indexOf(document.activeElement);
+  if (i < 0) return;
+  const n = els.length;
+  const k = e.key;
+  if (k === 'ArrowRight' || k === 'ArrowLeft' || k === 'Home' || k === 'End' || k === 'Tab') {
+    e.preventDefault();
+    const back = k === 'ArrowLeft' || (k === 'Tab' && e.shiftKey);
+    const j = k === 'Home' ? 0 : k === 'End' ? n - 1 : (i + (back ? -1 : 1) + n) % n;
+    els[j].focus({ preventScroll: true });
+  } else if (k === 'ArrowUp' || k === 'ArrowDown') {
+    e.preventDefault();
+    hidePeek();
+    openAppMenu(els[i]._item, els[i], true);
+  }
+}
+
+// ================================================= une fenêtre se réduit
+// Windows l'anime déjà jusqu'à son icône (minrect.rs). L'icône l'accueille : elle s'enfonce puis rebondit, et
+// une pastille « Réduite » s'affiche un instant au-dessus : on sait où la fenêtre est passée.
+const minSeen = new Map();
+const minTip = { timer: 0, hide: 0 };
+
+/** Fenêtres réduites depuis la dernière liste (passées de visibles à réduites). */
+function newlyMinimized() {
+  const list = S.tasks?.windows || [];
+  const fresh = list.filter((w) => w.minimized && minSeen.get(w.hwnd) === false);
+  minSeen.clear();
+  for (const w of list) minSeen.set(w.hwnd, w.minimized);
+  return fresh;
+}
+
+function greetMinimized(wins) {
+  const here = wins.filter((w) => onMyScreen(w.mon) && dockEls.get(w.key)?.isConnected);
+  if (!here.length) return;
+  for (const w of here.slice(0, 6)) {
+    const el = dockEls.get(w.key);
+    el.classList.remove('got-min');
+    void el.offsetWidth; // relance l'animation
+    el.classList.add('got-min');
+    clearTimeout(el._minTimer);
+    el._minTimer = setTimeout(() => el.classList.remove('got-min'), 800);
+  }
+  showMinTip(here[0], here.length);
+}
+
+async function showMinTip(w, count) {
+  if (pop.name || drawer.open || drag.active) return;
+  const el = $('mintip');
+  const anchor = dockEls.get(w.key);
+  const name = S.apps?.[w.key]?.name || '';
+  el.replaceChildren(icon(I.minimize),
+    h('span', {}, count > 1 ? `${count} fenêtres réduites` : 'Réduite'),
+    count === 1 && name && h('b', {}, name));
+  clearTimeout(minTip.timer);
+  clearTimeout(minTip.hide);
+  el.hidden = false;
+  el.classList.remove('show');
+  const a = anchor.getBoundingClientRect();
+  const g = geom();
+  const left = Math.round(clamp(a.left + a.width / 2 - el.offsetWidth / 2, 6, innerWidth - el.offsetWidth - 6));
+  el.style.left = `${left}px`;
+  el.style.top = `${g.bottom ? g.bar_top - el.offsetHeight - 6 : g.bar_top + g.bar_height + 6}px`;
+  await setShape('mintip', rectOf(el));
+  requestAnimationFrame(() => el.classList.add('show'));
+  minTip.timer = setTimeout(hideMinTip, 1600);
+}
+
+function hideMinTip() {
+  const el = $('mintip');
+  if (el.hidden) return;
+  el.classList.remove('show');
+  clearTimeout(minTip.hide);
+  minTip.hide = setTimeout(() => { el.hidden = true; setShape('mintip', null); }, 220);
 }
 
 // ============================================================ aperçus du dock
@@ -2111,11 +2231,264 @@ function clipPanel() {
   ];
 }
 
+// ======================================================================= menus
+// Menus maxbar, à la place des anciens de Windows : clic droit d'une app du dock (et Win+Alt+chiffre),
+// Win+X (et clic droit sur Démarrer), Win+P. Tous se parcourent au clavier (flèches, Entrée, Échap).
+
+/** Ligne de menu : icône, libellé, raccourci éventuel. */
+function mnRow(ico, label, onclick, kbd = '', cls = '') {
+  return h('button', { class: `mn-row${cls ? ` ${cls}` : ''}`, onclick },
+    icon(ico), h('span', { class: 'lbl' }, label), kbd && h('span', { class: 'kbd' }, kbd));
+}
+const mnSep = () => h('div', { class: 'mn-sep' });
+/** Un groupe de lignes, précédé d'un séparateur s'il n'est pas vide. */
+const mnGroup = (rows) => (rows.filter(Boolean).length ? [mnSep(), ...rows.filter(Boolean)] : []);
+
+/** Action à confirmer d'un second clic (arrêt, redémarrage...) : le premier arme la ligne et dit quoi faire. */
+function armed(b, label, confirmText, act) {
+  b.addEventListener('click', () => {
+    if (!b.classList.contains('armed')) {
+      document.querySelectorAll('#panel .armed').forEach((x) => { x.classList.remove('armed'); setText(x.querySelector('.lbl'), x._label); });
+      b._label = label;
+      b.classList.add('armed');
+      setText(b.querySelector('.lbl'), confirmText);
+      return;
+    }
+    act();
+  });
+  return b;
+}
+
+/** Ouvert au clavier : la première ligne prend le focus, une fois le menu visible (masqué, rien n'est focusable). */
+function focusMenu() {
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    $('panel').querySelector('.mn-row, .pj.on, .pj, .mn-pw')?.focus({ preventScroll: true });
+  }));
+}
+
+function onMenuKey(e) {
+  if (!['app', 'sys', 'project'].includes(pop.name)) return;
+  const k = e.key;
+  if (k !== 'ArrowDown' && k !== 'ArrowUp' && k !== 'Home' && k !== 'End') return;
+  const items = [...$('panel').querySelectorAll('button:not([disabled])')].filter((b) => b.offsetParent && !b.closest('.mn-vol'));
+  if (!items.length) return;
+  e.preventDefault();
+  const i = items.indexOf(document.activeElement);
+  const n = items.length;
+  const j = k === 'Home' ? 0 : k === 'End' ? n - 1 : i < 0 ? 0 : (i + (k === 'ArrowDown' ? 1 : -1) + n) % n;
+  items[j].focus({ preventScroll: true });
+}
+
+// --------------------------------------------------- clic droit d'une app du dock
+// Ses fenêtres (toutes, même sur l'autre écran), sa musique et son volume si elle en joue, puis ce qu'on fait
+// d'habitude avec : nouvelle fenêtre (privée pour un navigateur), dossiers courants pour l'Explorateur, la
+// ramener sur cet écran, réduire ou rouvrir, épingler, ouvrir son dossier, fermer, forcer l'arrêt.
+const appMenu = { item: null, extra: null, job: 0, key: '', nodes: null };
+const appWins = (item) => (S.tasks?.windows || []).filter((w) => w.key === item.key);
+const sameApp = (a, b) => !!a && !!b && (appNorm(a) === appNorm(b) || appStem(a) === appStem(b));
+const exeOf = (item) => (/^[a-z]:\\/i.test(item.path || '') ? item.path.split('\\').pop().toLowerCase() : '');
+const isExplorer = (item) => exeOf(item) === 'explorer.exe' || item.key.includes('microsoft.windows.explorer');
+const isPinned = (item) => !!item.path && (S.config?.pinned || []).some((p) => p.toLowerCase() === item.path.toLowerCase());
+const PRIVATE = {
+  'chrome.exe': ['--incognito', 'Nouvelle fenêtre de navigation privée'],
+  'msedge.exe': ['--inprivate', 'Nouvelle fenêtre InPrivate'],
+  'brave.exe': ['--incognito', 'Nouvelle fenêtre privée'],
+  'vivaldi.exe': ['--incognito', 'Nouvelle fenêtre privée'],
+  'opera.exe': ['--private', 'Nouvelle fenêtre privée'],
+  'firefox.exe': ['-private-window', 'Nouvelle fenêtre de navigation privée'],
+};
+const PLACES = [['Téléchargements', 'shell:Downloads'], ['Documents', 'shell:Personal'], ['Bureau', 'shell:Desktop']];
+
+function openAppMenu(item, el, viaKey = false) {
+  if (pop.name === 'app' && pop.anchor === el) return closePop();
+  // D'une icône à l'autre : le menu suit, sans se refermer.
+  if (pop.name === 'app') { pop.anchor.classList.remove('open'); pop.name = null; }
+  appMenu.item = item;
+  appMenu.extra = null;
+  appMenu.key = '';
+  const job = ++appMenu.job;
+  const hwnds = appWins(item).map((w) => w.hwnd);
+  if (hwnds.length) {
+    invoke('app_extra', { hwnds }).then((x) => {
+      if (job !== appMenu.job || pop.name !== 'app') return;
+      appMenu.extra = x;
+      const focused = [...$('panel').querySelectorAll('button')].indexOf(document.activeElement);
+      renderPop();
+      popResized();
+      if (focused >= 0) [...$('panel').querySelectorAll('button')][focused + (x.audio ? 1 : 0)]?.focus({ preventScroll: true });
+    }, () => {});
+  }
+  openPop('app', el).then(() => { if (viaKey && pop.name === 'app') focusMenu(); });
+}
+
+function appVolume(a, name) {
+  const value = h('span', { class: 'mn-vval' });
+  const show = () => {
+    setText(value, a.muted ? 'muet' : `${a.level} %`);
+    setIcon(mute, I.speaker({ level: a.level, muted: a.muted }));
+    mute.classList.toggle('on', a.muted);
+    mute.title = a.muted ? 'Rétablir le son' : 'Couper le son';
+  };
+  const mute = h('button', {
+    class: 'mn-mute', 'aria-label': `Couper ou rétablir le son de ${name}`,
+    onclick: () => { a.muted = !a.muted; invoke('app_volume', { key: a.key, mute: true }); setSlider(range, a.level, a.muted); show(); },
+  });
+  const range = slider(`Volume de ${name}`, (v) => { a.level = v; setText(value, `${v} %`); sendAppVolume(a.key, v / 100); });
+  setSlider(range, a.level, a.muted);
+  show();
+  return h('div', { class: 'mn-vol' }, mute, range, value);
+}
+
+function appPanel() {
+  const item = appMenu.item;
+  if (!item) return [];
+  const g = geom();
+  const wins = appWins(item);
+  const media = S.media && (S.media.title || S.media.artist) && sameApp(S.media.app, item.key) ? S.media : null;
+  const x = appMenu.extra;
+  const key = JSON.stringify([item.key, S.tasks.active, wins.map((w) => [w.hwnd, w.title, w.minimized, w.mon]),
+    media && [media.title, media.artist, media.playing], x && [x.killable, !!x.audio], isPinned(item), g.mon]);
+  if (key === appMenu.key && appMenu.nodes) return appMenu.nodes;
+  appMenu.key = key;
+
+  const info = S.apps?.[item.key] || {};
+  const name = info.name || (item.path || '').split(/[\\/]/).pop().replace(/\.(exe|lnk)$/i, '') || 'Application';
+  const multi = new Set(Object.values(S.geometry || {}).map((b) => b.mon)).size > 1;
+  const minimized = wins.filter((w) => w.minimized);
+  const shown = wins.filter((w) => !w.minimized);
+  const away = multi && g.mon ? wins.filter((w) => w.mon !== g.mon) : [];
+  const anchor = pop.anchor;
+  const act = (fn) => () => { closeAll(); fn(); };
+
+  const sub = wins.length
+    ? `${wins.length} fenêtre${wins.length > 1 ? 's' : ''}${minimized.length ? ` · ${minimized.length} réduite${minimized.length > 1 ? 's' : ''}` : ''}`
+    : 'Épinglée, pas ouverte';
+  const head = h('div', { class: 'mn-head' },
+    info.icon ? h('img', { src: info.icon, alt: '' }) : h('span', { class: 'mn-letter', style: `background:hsl(${hue(item.key)} 45% 42%)` }, name.charAt(0).toUpperCase()),
+    h('div', { class: 'mn-txt' }, h('b', {}, name), h('span', {}, sub)));
+
+  const player = media && h('div', { class: 'mn-media' },
+    h('div', { class: 'mn-mtxt' }, h('b', {}, media.title || media.artist), media.title && media.artist && h('span', {}, media.artist)),
+    h('button', { class: 'mn-mb', 'aria-label': 'Précédent', onclick: () => mediaAction('prev') }, icon(I.prev)),
+    h('button', { class: 'mn-mb play', 'aria-label': media.playing ? 'Pause' : 'Lecture', onclick: () => mediaAction('toggle') }, icon(media.playing ? I.pause : I.play)),
+    h('button', { class: 'mn-mb', 'aria-label': 'Suivant', onclick: () => mediaAction('next') }, icon(I.next)));
+
+  const list = wins.slice(0, 8).map((w) => h('div', { class: `mn-win${w.hwnd === S.tasks.active ? ' cur' : ''}${w.minimized ? ' min' : ''}` },
+    h('button', { class: 'mn-row', title: w.title, onclick: act(() => invoke('window_show', { hwnd: w.hwnd, minimize: false })) },
+      icon(w.minimized ? I.minimize : I.window),
+      h('span', { class: 'lbl' }, w.title || name),
+      w.minimized && h('span', { class: 'tag' }, 'réduite'),
+      away.includes(w) && h('span', { class: 'tag' }, 'autre écran')),
+    h('button', { class: 'mn-x', title: 'Fermer cette fenêtre', 'aria-label': `Fermer ${w.title || name}`, onclick: () => invoke('close_window', { hwnd: w.hwnd }) }, icon(I.close))));
+
+  const priv = PRIVATE[exeOf(item)];
+  const open = [
+    item.path && mnRow(I.newWin, wins.length ? 'Nouvelle fenêtre' : `Ouvrir ${name}`, act(() => launch(item, anchor)), wins.length ? 'Clic molette' : ''),
+    priv && mnRow(I.incognito, priv[1], act(() => invoke('run_command', { cmd: `"${item.path}" ${priv[0]}` }).catch(() => {}))),
+    ...(isExplorer(item) ? PLACES.map(([label, target]) => mnRow(I.folder, label, act(() => invoke('run_command', { cmd: target }).catch(() => {})))) : []),
+  ];
+  const manage = [
+    away.length && mnRow(I.here, away.length > 1 ? 'Amener ses fenêtres sur cet écran' : 'Amener sur cet écran',
+      act(() => away.forEach((w) => invoke('bring_here', { hwnd: w.hwnd })))),
+    shown.length && mnRow(I.minimize, shown.length > 1 ? 'Réduire ses fenêtres' : 'Réduire la fenêtre',
+      act(() => shown.forEach((w) => invoke('window_show', { hwnd: w.hwnd, minimize: true })))),
+    minimized.length && mnRow(I.restore, minimized.length > 1 ? 'Rouvrir les fenêtres réduites' : 'Rouvrir la fenêtre réduite',
+      act(() => minimized.forEach((w) => invoke('window_show', { hwnd: w.hwnd, minimize: false })))),
+  ];
+  const keep = [
+    item.path && (isPinned(item)
+      ? mnRow(I.unpin, 'Désépingler de la barre', act(() => invoke('toggle_pin', { path: item.path })))
+      : mnRow(I.pin, 'Épingler à la barre', act(() => invoke('toggle_pin', { path: item.path })))),
+    /^[a-z]:\\/i.test(item.path || '') && mnRow(I.folder, "Ouvrir l'emplacement du fichier", act(() => invoke('launcher_reveal', { id: item.path }).catch(() => {}))),
+  ];
+  const end = [
+    wins.length && mnRow(I.close, wins.length > 1 ? `Fermer les ${wins.length} fenêtres` : 'Fermer la fenêtre',
+      act(() => wins.forEach((w) => invoke('close_window', { hwnd: w.hwnd }))), '', 'danger'),
+    wins.length && x?.killable && armed(mnRow(I.kill, `Forcer l'arrêt de ${name}`, null, '', 'danger'),
+      `Forcer l'arrêt de ${name}`, 'Cliquer encore pour forcer l’arrêt',
+      act(() => invoke('kill_app', { hwnds: wins.map((w) => w.hwnd) }).catch(() => showToast({ icon: I.kill, label: "Impossible de forcer l'arrêt" }, 1800)))),
+  ];
+  const nodes = [
+    head,
+    player,
+    x?.audio && appVolume(x.audio, name),
+    list.length && h('div', { class: 'mn-wins' }, list),
+    ...mnGroup(open),
+    ...mnGroup(manage),
+    ...mnGroup(keep),
+    ...mnGroup(end),
+  ].filter(Boolean);
+  appMenu.nodes = nodes;
+  return nodes;
+}
+
+// ------------------------------------------------------------- Win+X : menu système
+function sysPanel() {
+  const run = (cmd) => () => { closeAll(); invoke('run_command', { cmd }).catch(() => {}); };
+  const sc = (name) => () => { closeAll(); invoke('shortcut', { name }); };
+  const launcherMode = (mode) => () => { closePop(); setTimeout(() => window.openLauncher?.(mode), 0); };
+  const power = (action, label, ico, guarded) => {
+    const b = h('button', { class: `mn-pw${guarded ? ' guarded' : ''}`, title: label, 'aria-label': label }, icon(ico), h('span', { class: 'lbl' }, label));
+    const go = () => { closeAll(); invoke('power_action', { action }).catch(() => {}); };
+    if (!guarded) b.addEventListener('click', go);
+    else armed(b, label, 'Encore ?', go);
+    return b;
+  };
+  return [
+    mnRow(I.apps, 'Applications installées', run('ms-settings:appsfeatures')),
+    mnRow(I.pulse, 'Gestionnaire des tâches', sc('taskmgr'), 'Ctrl+Maj+Échap'),
+    mnRow(I.gear, 'Paramètres', run('ms-settings:'), 'Win+I'),
+    mnRow(I.folder, 'Explorateur de fichiers', run('explorer.exe'), 'Win+E'),
+    mnRow(I.terminal, 'Terminal', run('wt.exe')),
+    mnRow(I.ethernet, 'Réseau et Internet', run('ms-settings:network')),
+    mnRow(I.chip, 'Gestionnaire de périphériques', run('devmgmt.msc')),
+    mnRow(I.battery, 'Alimentation et batterie', run('ms-settings:powersleep')),
+    mnRow(I.info, 'Système', run('ms-settings:about')),
+    mnSep(),
+    mnRow(I.search, 'Rechercher', launcherMode('search'), 'Win+S'),
+    mnRow(I.run, 'Exécuter', launcherMode('run'), 'Win+R'),
+    mnRow(I.desktop, 'Afficher le bureau', sc('desktop'), 'Win+D'),
+    mnSep(),
+    h('div', { class: 'mn-power' },
+      power('lock', 'Verrouiller', I.lock, false),
+      power('sleep', 'Veille', I.moon, false),
+      power('logoff', 'Déconnexion', I.logout, true),
+      power('restart', 'Redémarrer', I.restart, true),
+      power('shutdown', 'Arrêter', I.power, true)),
+  ];
+}
+
+// ------------------------------------------------------------------- Win+P : projeter
+const project = { mode: null };
+const PROJECT_MODES = [['internal', "Écran du PC uniquement"], ['clone', 'Dupliquer'], ['extend', 'Étendre'], ['external', 'Deuxième écran uniquement']];
+
+async function openProject() {
+  if (pop.name === 'project') return closePop();
+  project.mode = await invoke('display_mode').catch(() => null);
+  await openPop('project', $('net-btn'));
+  focusMenu();
+}
+
+function projectPanel() {
+  return [
+    h('div', { class: 'p-head' }, h('span', { class: 'p-title' }, 'Projeter'), h('span', { class: 'p-sub' }, 'Win + P')),
+    h('div', { class: 'pj-list' }, PROJECT_MODES.map(([mode, label], i) => h('button', {
+      class: `pj pj-${mode}${mode === project.mode ? ' on' : ''}`, style: `--i:${i}`,
+      onclick: () => {
+        closeAll();
+        if (mode !== project.mode) invoke('set_display_mode', { mode }).catch(() => showToast({ icon: I.desktop, label: "Affichage inchangé : écran introuvable" }, 2000));
+      },
+    }, h('span', { class: 'pj-art' }, h('i', {}, mode === 'external' ? '' : '1'), h('i', {}, mode === 'extend' ? '2' : mode === 'clone' ? '1' : mode === 'external' ? '1' : '')),
+    h('span', { class: 'pj-name' }, label)))),
+    h('button', { class: 'p-foot', onclick: () => { closeAll(); invoke('run_command', { cmd: 'ms-settings:display' }).catch(() => {}); } }, "Paramètres d'affichage ›"),
+  ];
+}
+
 // ====================================================================== popups
 const pop = { name: null, anchor: null, timer: 0, enterTimer: 0 };
-const POPS = { tray: trayPanel, sound: soundPanel, lang: langPanel, clip: clipPanel };
+const POPS = { tray: trayPanel, sound: soundPanel, lang: langPanel, clip: clipPanel, app: appPanel, sys: sysPanel, project: projectPanel };
 // Sujets qui redessinent chaque popup (le popup son se met à jour sur place, voir refreshMixer).
-const POP_DEPS = { tray: ['tray', 'config', 'weather', 'keyboard'], sound: [], lang: ['keyboard'], clip: ['clipboard'] };
+const POP_DEPS = { tray: ['tray', 'config', 'weather', 'keyboard'], sound: [], lang: ['keyboard'], clip: ['clipboard'], app: ['tasks', 'media', 'config', 'apps'], sys: [], project: [] };
 /**
  * Popups qui gèrent leur propre état : `prepare` avant le premier rendu, `open` une fois affiché,
  * `close` à la fermeture (y compris quand un autre popup prend sa place).
@@ -2360,6 +2733,7 @@ function refreshDrawer(topic) {
 
 function closeAll() {
   hidePeek();
+  hideMinTip();
   closePop();
   closeDrawer();
   collapseIsland();
@@ -2392,7 +2766,7 @@ const RENDER = {
   config: () => { applyConfig(); renderDock(); renderMedia(); renderStats(); renderWeather(); renderSlots(); renderNotifBadge(); },
   geometry: () => { applyGeometry(); renderDock(); reroute(); },
   pins: renderDock,
-  tasks: () => { renderDock(); reroute(); refreshPeek(); },
+  tasks: () => { const fresh = newlyMinimized(); renderDock(); reroute(); refreshPeek(); if (fresh.length) greetMinimized(fresh); },
   apps: renderDock,
   media: () => { renderMedia(); renderLive(); },
   art: renderArt,
@@ -2419,7 +2793,9 @@ function apply(topic, payload) {
 
 function wire() {
   // Clic sur Démarrer, loupe et réseau : câblés par launcher.js et quick.js.
-  $('start').addEventListener('contextmenu', (e) => { e.preventDefault(); closeAll(); invoke('shortcut', { name: 'power' }); });
+  $('start').addEventListener('contextmenu', (e) => { e.preventDefault(); if (pop.name === 'sys') closePop(); else openPop('sys', $('start')); });
+  $('dock').addEventListener('keydown', onDockKey);
+  document.addEventListener('keydown', onMenuKey);
   $('peek').addEventListener('click', () => { closeAll(); invoke('shortcut', { name: 'desktop' }); });
   // Aperçus des fenêtres : restent ouverts tant que la souris passe de l'icône aux cartes.
   $('wpeek').addEventListener('mouseenter', () => clearTimeout(peek.hideTimer));
@@ -2428,7 +2804,7 @@ function wire() {
   for (const [key, item] of Object.entries(BUILTINS)) item.el.addEventListener('click', (e) => { if (!drag.justDropped) item.run(e.currentTarget); });
   wireDrag();
   $('clock').addEventListener('click', openDrawer);
-  $('clock').addEventListener('contextmenu', (e) => { e.preventDefault(); closeAll(); invoke('shortcut', { name: 'notifications' }); });
+  $('clock').addEventListener('contextmenu', (e) => { e.preventDefault(); if (!drawer.open) openDrawer(); });
   $('vol-btn').addEventListener('click', () => openPop('sound', $('vol-btn')));
   $('vol-btn').addEventListener('contextmenu', (e) => { e.preventDefault(); closeAll(); invoke('shortcut', { name: 'mixer' }); });
   $('status').addEventListener('wheel', (e) => {
@@ -2468,13 +2844,26 @@ function wire() {
     if (label !== LABEL) return;
     if (action === 'caps') showToast({ icon: I.caps, label: e.payload.on ? 'Verr. Maj activée' : 'Verr. Maj désactivée' }, 1600);
     else if (action === 'quick') openPop('quick', $('net-btn'));
-    else if (action === 'drawer') openDrawer();
+    else if (action === 'drawer' || action === 'agenda') { if (!drawer.open) openDrawer(); }
     else if (action === 'clip') BUILTINS.clip.run(slotAnchor('clip'));
     else if (action === 'tray') openPop('tray', $('tray-btn'));
-    else if (action === 'dock') {
+    else if (action === 'sound') { if (pop.name !== 'sound') openPop('sound', $('vol-btn')); }
+    else if (action === 'sysmenu') { if (pop.name === 'sys') closePop(); else openPop('sys', $('start')).then(focusMenu); }
+    else if (action === 'project') openProject();
+    else if (action === 'docknav') dockNav();
+    else if (action === 'lang-single') {
+      const cur = S.keyboard?.layouts.find((l) => l.id === S.keyboard.current);
+      showToast({ icon: I.keyboard, label: 'Un seul clavier installé', text: cur?.code || '' }, 1600);
+    } else if (action === 'dock') {
       const { head, tail } = dockModel();
       const item = [...head, ...tail][index];
-      if (item) onAppClick(item, dockEls.get(item.key));
+      if (!item) return;
+      const el = dockEls.get(item.key);
+      const mode = e.payload.mode || 'open';
+      if (mode === 'new') { if (item.path) launch(item, el); else onAppClick(item, el); }
+      else if (mode === 'next') cycleApp(item, el);
+      else if (mode === 'menu') { if (el) { el.focus({ preventScroll: true }); openAppMenu(item, el, true); } }
+      else onAppClick(item, el);
     }
   });
 
@@ -2486,7 +2875,14 @@ function wire() {
     if (drawer.open && !$('drawer').contains(t) && !$('clock').contains(t) && !$('weather').contains(t)) closeDrawer();
     if (island.expanded && !isl.contains(t)) collapseIsland();
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAll(); });
+  // Échap : tout se referme et le clavier revient à la fenêtre d'avant (menu ou dock ouverts au clavier).
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const back = !!pop.name || drawer.open || !!document.activeElement?.closest?.('#dock');
+    closeAll();
+    if (document.activeElement?.closest?.('#dock')) document.activeElement.blur();
+    if (back) invoke('restore_focus').catch(() => {});
+  });
   document.addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('blur', closeAll);
   window.addEventListener('resize', () => { layoutIsland(); scheduleFit(); if (pop.name) placePop(); reportDock(); });

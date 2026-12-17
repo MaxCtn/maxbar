@@ -162,6 +162,18 @@ fn with_com<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
 
 // ------------------------------------------------------------- sorties audio
 
+/// Volume d'une app dans le mélangeur, d'après ses programmes (chemins en minuscules) : (clé, niveau, muette).
+pub fn app_level(exes: Vec<String>) -> Option<(String, u32, bool)> {
+    with_com(move || {
+        default_device()
+            .map(|d| apps(&d))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|a| exes.contains(&a.key))
+            .map(|a| (a.key, a.level, a.muted))
+    })
+}
+
 pub fn mixer() -> Mixer {
     with_com(|| Mixer { devices: devices(), apps: default_device().map(|d| apps(&d)).unwrap_or_default() })
 }

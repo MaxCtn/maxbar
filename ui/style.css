@@ -162,6 +162,32 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 .app.active .dot { width: 16px; background: var(--violet); }
 .app.minimized:not(.active) .dot { opacity: 0.45; }
 .app.enter { animation: app-in 0.45s var(--bounce) both; }
+/* Dock parcouru au clavier (Win+T). */
+.app:focus-visible { outline: none; background: var(--hover); box-shadow: inset 0 0 0 1.5px var(--violet); }
+/* Une fenêtre vient de se réduire dans cette icône : elle s'enfonce, rebondit, et un halo s'en échappe. */
+.app.got-min img, .app.got-min .letter { animation: got-min 0.62s var(--ease) both; }
+@keyframes got-min { 0% { transform: none; } 30% { transform: translateY(2px) scale(0.78); } 62% { transform: translateY(-1px) scale(1.12); } 100% { transform: none; } }
+.app.got-min::after {
+  content: ""; position: absolute; inset: 3px; border-radius: 9px; pointer-events: none;
+  animation: got-min-ring 0.7s ease-out both;
+}
+@keyframes got-min-ring { from { box-shadow: 0 0 0 0 rgba(148, 136, 255, 0.6); } to { box-shadow: 0 0 0 10px rgba(148, 136, 255, 0); } }
+@media (prefers-reduced-motion: reduce) { .app.got-min img, .app.got-min .letter, .app.got-min::after { animation: none; } }
+
+/* Pastille « Réduite » au-dessus de l'icône. */
+.mintip {
+  position: absolute; z-index: 12; left: 0; top: 0;
+  display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px 0 9px;
+  border-radius: 13px; background: var(--glass); box-shadow: var(--shadow);
+  font-size: 11.5px; color: var(--muted); white-space: nowrap; pointer-events: none;
+  opacity: 0; transform: translateY(-5px) scale(0.92);
+  transition: opacity 0.16s, transform 0.32s var(--bounce);
+}
+.edge-bottom .mintip { transform: translateY(5px) scale(0.92); }
+.mintip[hidden] { display: none; }
+.mintip.show { opacity: 1; transform: none; }
+.mintip svg { width: 13px; height: 13px; fill: none; stroke: var(--violet); stroke-width: 2.2; stroke-linecap: round; }
+.mintip b { color: var(--text); font-weight: 600; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 @keyframes app-in { from { opacity: 0; transform: scale(0.4); } }
 .app.launching img, .app.launching .letter { animation: launch 0.9s var(--ease) 2; }
 @keyframes launch { 0%, 100% { transform: none; } 35% { transform: translateY(-5px) scale(1.05); } 60% { transform: translateY(0) scale(0.97); } }
@@ -361,9 +387,8 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 .c-btn svg { width: 20px; height: 20px; fill: currentColor; }
 .c-btn.decline { background: #e5484d; }
 .c-btn.accept { background: #30a46c; }
-.c-btn.accept svg { animation: c-shake 1.6s ease-in-out infinite; }
+.island[data-mode="call"]:not(.call-busy) .c-btn.accept svg { animation: c-shake 1.6s ease-in-out infinite; }
 .island.call-busy .c-btn { opacity: 0.45; pointer-events: none; }
-.island.call-busy .c-btn.accept svg { animation: none; }
 .c-btn:hover { filter: brightness(1.12); transform: scale(1.06); }
 .c-btn:active { transform: scale(0.9); }
 @keyframes c-shake { 0%, 60%, 100% { transform: rotate(0); } 66% { transform: rotate(-14deg); } 74% { transform: rotate(12deg); } 82% { transform: rotate(-8deg); } 90% { transform: rotate(5deg); } }
@@ -866,3 +891,101 @@ input[type="range"].muted::-webkit-slider-runnable-track { background: linear-gr
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 0.01s !important; }
 }
+
+/* ============================================================ menus maxbar
+   Clic droit d'une app du dock (Win+Alt+chiffre), Win+X (clic droit sur Démarrer), Win+P. */
+.pop.pop-app, .pop.pop-sys { width: 300px; padding: 6px; }
+/* Longues listes de texte : un fond plus couvrant que les autres popups, pour rester lisible sur une page claire. */
+.pop.pop-app, .pop.pop-sys, .pop.pop-project, .mintip { background: rgba(20, 19, 27, 0.985); }
+.pop.pop-project { width: 330px; }
+.mn-head { display: flex; align-items: center; gap: 10px; padding: 8px 8px 10px; }
+.mn-head img, .mn-letter { width: 30px; height: 30px; flex: none; border-radius: 8px; }
+.mn-letter { display: grid; place-items: center; color: #fff; font-weight: 650; font-size: 13px; }
+.mn-txt { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.mn-txt b { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mn-txt span { font-size: 11px; color: var(--muted); }
+.mn-sep { height: 1px; margin: 5px 8px; background: var(--line); }
+.mn-row {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 0 9px;
+  border-radius: 8px; text-align: left; font-size: 12.5px; color: var(--text);
+  transition: background 0.15s, color 0.15s;
+}
+.mn-row:hover, .mn-row:focus-visible { background: var(--hover); outline: none; }
+.mn-row svg {
+  width: 16px; height: 16px; flex: none; color: var(--muted);
+  fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+  transition: color 0.15s;
+}
+.mn-row:hover svg, .mn-row:focus-visible svg { color: var(--text); }
+.mn-row .lbl { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mn-row .kbd { flex: none; font-size: 10.5px; color: var(--faint); }
+.mn-row .tag { flex: none; padding: 1px 6px; border-radius: 6px; background: var(--glass-2); color: var(--muted); font-size: 10px; }
+.mn-row.danger, .mn-row.danger svg { color: var(--red); }
+.mn-row.danger:hover, .mn-row.danger:focus-visible { background: rgba(242, 103, 95, 0.13); }
+.mn-row.armed, .mn-row.armed svg { background: rgba(242, 103, 95, 0.24); color: #fff; }
+.pop.entering .mn-row, .pop.entering .mn-media, .pop.entering .mn-vol, .pop.entering .mn-pw { animation: rise 0.4s var(--spring) both; }
+
+/* Fenêtres de l'app : la croix ferme celle-là seulement. */
+.mn-wins { display: flex; flex-direction: column; gap: 1px; }
+.mn-win { position: relative; display: flex; align-items: center; }
+.mn-win .mn-row { padding-right: 34px; }
+.mn-win.cur .mn-row { background: rgba(255, 255, 255, 0.05); }
+.mn-win.cur .mn-row .lbl { font-weight: 600; }
+.mn-win.min .mn-row .lbl { color: var(--muted); }
+.mn-x {
+  position: absolute; right: 4px; width: 24px; height: 24px; border-radius: 6px;
+  display: grid; place-items: center; color: var(--muted); opacity: 0;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.mn-win:hover .mn-x, .mn-x:focus-visible { opacity: 1; outline: none; }
+.mn-x:hover, .mn-x:focus-visible { background: rgba(242, 103, 95, 0.24); color: #fff; }
+.mn-x svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+
+/* Musique de l'app (Spotify, Chrome...) et son volume. */
+.mn-media { display: flex; align-items: center; gap: 2px; margin: 0 4px 4px; padding: 7px 6px 7px 11px; border-radius: 11px; background: var(--glass-2); }
+.mn-mtxt { flex: 1; min-width: 0; display: flex; flex-direction: column; margin-right: 4px; }
+.mn-mtxt b { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mn-mtxt span { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mn-mb { width: 28px; height: 28px; flex: none; border-radius: 8px; display: grid; place-items: center; transition: background 0.15s, transform 0.2s var(--bounce); }
+.mn-mb:hover, .mn-mb:focus-visible { background: var(--hover); outline: none; }
+.mn-mb:active { transform: scale(0.86); }
+.mn-mb svg { width: 14px; height: 14px; fill: currentColor; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.mn-mb.play svg { width: 16px; height: 16px; stroke-width: 2.2; }
+.mn-vol { display: grid; grid-template-columns: 28px 1fr 34px; align-items: center; gap: 6px; margin: 0 4px 4px; padding: 0 4px 0 2px; }
+.mn-mute { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; transition: background 0.15s, color 0.15s; }
+.mn-mute:hover, .mn-mute:focus-visible { background: var(--hover); outline: none; }
+.mn-mute svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.mn-mute.on { color: var(--red); }
+.mn-vol input[type="range"] { height: 18px; }
+.mn-vval { font-size: 11px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+
+/* Win+X : alimentation en bas, sur une ligne ; les actions sans retour demandent un second clic. */
+.mn-power { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; padding: 2px; }
+.mn-pw {
+  display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 9px 2px 7px;
+  border-radius: 9px; color: var(--muted); font-size: 10px;
+  transition: background 0.15s, color 0.15s;
+}
+.mn-pw:hover, .mn-pw:focus-visible { background: var(--hover); color: var(--text); outline: none; }
+.mn-pw svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.mn-pw .lbl { white-space: nowrap; }
+.mn-pw.armed { background: rgba(242, 103, 95, 0.24); color: #fff; }
+
+/* Win+P : projeter. */
+.pj-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.pj {
+  display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 13px 6px 10px;
+  border-radius: 11px; background: var(--glass-2); font-size: 11.5px;
+  transition: background 0.15s, box-shadow 0.2s;
+}
+.pj:hover, .pj:focus-visible { background: var(--hover); outline: none; }
+.pj.on { box-shadow: inset 0 0 0 1.5px var(--violet); }
+.pj.on .pj-name { font-weight: 600; }
+.pj-art { display: flex; gap: 4px; }
+.pj-art i {
+  width: 34px; height: 22px; border-radius: 4px; display: grid; place-items: center;
+  background: var(--violet); color: #0b0b11; font-style: normal; font-size: 10px; font-weight: 700;
+}
+.pj-internal .pj-art i:last-child, .pj-external .pj-art i:first-child { background: transparent; box-shadow: inset 0 0 0 1.5px var(--line-2); }
+.pj-name { text-align: center; line-height: 1.25; }
+.pop.entering .pj { animation: rise 0.45s var(--spring) both; animation-delay: calc(var(--i, 0) * 30ms + 40ms); }

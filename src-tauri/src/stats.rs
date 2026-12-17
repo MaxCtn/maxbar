@@ -1,5 +1,6 @@
-//! CPU, RAM, GPU, réseau, batterie, échantillonnés toutes les 2 s.
+//! CPU, RAM, GPU, réseau, batterie : toutes les 2 s volet réseau ouvert, toutes les 5 s (sans GPU) sinon.
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -43,6 +44,26 @@ struct Stats {
     battery: Option<Battery>,
 }
 
+/// Volet réseau ouvert (il affiche processeur, mémoire, GPU et débits) : mesures toutes les 2 s, GPU compris.
+/// Fermé, seules la batterie et la connexion comptent pour la barre : toutes les 5 s, et jamais les compteurs
+/// GPU, coûteux à relever.
+static DETAIL: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub fn stats_detail(on: bool) {
+    DETAIL.store(on, Relaxed);
+}
+
+/// Attend la prochaine mesure ; repart tout de suite si le volet s'ouvre ou se ferme entre-temps.
+fn pause(detail: bool) {
+    for _ in 0..if detail { 8 } else { 20 } {
+        std::thread::sleep(Duration::from_millis(250));
+        if DETAIL.load(Relaxed) != detail {
+            break;
+        }
+    }
+}
+
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut cpu_prev = cpu_times();
@@ -71,6 +92,7 @@ pub fn start(app: AppHandle) {
             net_prev = ((down, up, net), at);
 
             let (ram, used, total) = memory();
+            let detail = DETAIL.load(Relaxed);
             publish(
                 &app,
                 "stats",
@@ -82,7 +104,7 @@ pub fn start(app: AppHandle) {
                     // En jeu (barre sur l'autre écran) : pas de compteurs GPU, qui peuvent provoquer des saccades.
                     gpu: gpu
                         .as_ref()
-                        .filter(|_| !crate::appbar::fullscreen_active())
+                        .filter(|_| detail && !crate::appbar::fullscreen_active())
                         .and_then(Gpu::read)
                         .map(|g| g.round() as f32),
                     net_down,
@@ -91,7 +113,7 @@ pub fn start(app: AppHandle) {
                     battery: battery(),
                 },
             );
-            std::thread::sleep(Duration::from_secs(2));
+            pause(detail);
         }
     });
 }
