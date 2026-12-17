@@ -630,24 +630,25 @@ fn friendly(raw: &str, packaged: bool) -> String {
     }
 }
 
-/// Applications qui utilisent le micro ou la caméra en ce moment : (nom, depuis en ms).
-fn in_use(cap: &str) -> Vec<(String, i64)> {
+/// Applications qui utilisent le micro ou la caméra en ce moment : (nom, depuis en ms, identifiant). L'identifiant
+/// (famille du paquet, ou chemin de l'exe) situe l'écran de l'app.
+fn in_use(cap: &str) -> Vec<(String, i64, String)> {
     let base = format!(r"{CONSENT}\{cap}");
-    let mut out: Vec<(String, i64)> = Vec::new();
-    let mut check = |key: String, name: String| {
+    let mut out: Vec<(String, i64, String)> = Vec::new();
+    let mut check = |key: String, name: String, id: String| {
         let start = reg_qword(&key, "LastUsedTimeStart").unwrap_or(0);
         let stop = reg_qword(&key, "LastUsedTimeStop").unwrap_or(1);
         if start > 0 && stop == 0 && !name.eq_ignore_ascii_case("maxbar") && !out.iter().any(|o| o.0 == name) {
-            out.push((name, filetime_ms(start as i64)));
+            out.push((name, filetime_ms(start as i64), id.to_lowercase()));
         }
     };
     for sub in subkeys(&base) {
         if sub == "NonPackaged" {
             for s2 in subkeys(&format!(r"{base}\NonPackaged")) {
-                check(format!(r"{base}\NonPackaged\{s2}"), friendly(&s2, false));
+                check(format!(r"{base}\NonPackaged\{s2}"), friendly(&s2, false), s2.replace('#', "\\"));
             }
         } else {
-            check(format!(r"{base}\{sub}"), friendly(&sub, true));
+            check(format!(r"{base}\{sub}"), friendly(&sub, true), sub.clone());
         }
     }
     out
@@ -767,7 +768,9 @@ pub fn start(app: AppHandle) {
                 let key = format!("{mic:?}{cam:?}");
                 if key != privacy {
                     privacy = key;
-                    let list = |v: Vec<(String, i64)>| v.into_iter().map(|(app, since)| json!({ "app": app, "since": since })).collect::<Vec<_>>();
+                    let list = |v: Vec<(String, i64, String)>| {
+                        v.into_iter().map(|(app, since, id)| json!({ "app": app, "since": since, "id": id })).collect::<Vec<_>>()
+                    };
                     publish(&app, "privacy", &json!({ "mic": list(mic), "cam": list(cam) }));
                 }
             }

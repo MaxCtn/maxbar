@@ -61,6 +61,9 @@ struct Media {
     artist: String,
     album: String,
     source: String,
+    /// Identifiant d'app du lecteur, en minuscules (« spotifyab.spotifymusic_…!spotify », « chrome ») : la
+    /// barre de l'écran où il a sa fenêtre montre la musique.
+    app: String,
     playing: bool,
     position_ms: i64,
     duration_ms: i64,
@@ -275,7 +278,11 @@ impl Worker {
             return;
         };
         let fresh = self.media.is_none();
-        let mut media = self.media.take().unwrap_or_else(|| Media { source: source_of(&session), ..Media::default() });
+        let mut media = self.media.take().unwrap_or_else(|| Media {
+            source: source_of(&session),
+            app: session.SourceAppUserModelId().map(|id| id.to_string().to_lowercase()).unwrap_or_default(),
+            ..Media::default()
+        });
         let mut ok = true;
         if fresh || due.track {
             ok &= self.read_track(&session, &mut media, fresh || due.art).is_ok();

@@ -260,11 +260,15 @@ function appButton(item) {
     el = h('button', { class: 'app', 'data-key': item.key },
       h('img', { alt: '', draggable: 'false' }),
       h('span', { class: 'letter' }),
-      h('i', { class: 'dot' }));
-    el.addEventListener('click', () => onAppClick(el._item, el));
+      h('i', { class: 'dot' }),
+      h('i', { class: 'count' }));
+    el.addEventListener('click', () => { hidePeek(); onAppClick(el._item, el); });
+    el.addEventListener('mouseenter', () => peekEnter(el));
+    el.addEventListener('mouseleave', peekLeave);
     el.addEventListener('auxclick', (e) => { if (e.button === 1 && el._item.path) launch(el._item, el); });
     el.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      hidePeek();
       const it = el._item;
       invoke('task_menu', { path: it.path, hwnds: it.wins.map((w) => w.hwnd), titles: it.wins.map((w) => w.title) });
     });
@@ -295,9 +299,15 @@ function appButton(item) {
   el.classList.toggle('multi', n > 1);
   el.classList.toggle('active', item.wins.some((w) => w.hwnd === S.tasks.active));
   el.classList.toggle('minimized', n > 0 && item.wins.every((w) => w.minimized));
-  el.querySelector('.dot').hidden = n === 0;
-  el.title = n === 0 ? name : n === 1 ? `${name} — ${item.wins[0].title}` : `${name} — ${n} fenêtres`;
-  el.setAttribute('aria-label', el.title);
+  // Plusieurs fenêtres : leur nombre sous l'icône, à la place du trait.
+  el.querySelector('.dot').hidden = n === 0 || n > 1;
+  const count = el.querySelector('.count');
+  count.hidden = n < 2;
+  count.textContent = n > 9 ? '9+' : String(n);
+  const label = n === 0 ? name : n === 1 ? `${name} — ${item.wins[0].title}` : `${name} — ${n} fenêtres`;
+  // Une app ouverte montre ses aperçus au survol : pas de bulle d'aide par-dessus.
+  el.title = n === 0 ? label : '';
+  el.setAttribute('aria-label', label);
   return el;
 }
 
@@ -349,6 +359,137 @@ function onAppClick(item, el) {
   invoke('activate', { hwnd: (i < 0 ? wins[0] : wins[(i + 1) % wins.length]).hwnd });
 }
 
+// ============================================================ aperçus du dock
+// Au survol d'une app ouverte : une carte par fenêtre, avec son aperçu en direct (miniature du compositeur
+// que Rust pose sur la fenêtre de la barre, à l'emplacement de la carte), son titre et un bouton pour la
+// fermer. Clic sur une carte : sa fenêtre passe devant. D'une icône à l'autre, les aperçus suivent aussitôt.
+const peek = { key: null, anchor: null, open: false, showTimer: 0, hideTimer: 0, job: 0 };
+
+function peekEnter(el) {
+  clearTimeout(peek.hideTimer);
+  clearTimeout(peek.showTimer);
+  const wins = el._item?.wins || [];
+  if (!wins.length || drag.active || pop.name || drawer.open) {
+    if (peek.open) hidePeek();
+    return;
+  }
+  if (peek.open) {
+    if (peek.key !== el._item.key) showPeek(el);
+    return;
+  }
+  peek.showTimer = setTimeout(() => showPeek(el), 380);
+}
+
+function peekLeave() {
+  clearTimeout(peek.showTimer);
+  clearTimeout(peek.hideTimer);
+  peek.hideTimer = setTimeout(hidePeek, 260);
+}
+
+function renderPeek(item) {
+  const box = $('wpeek');
+  const info = S.apps[item.key] || {};
+  const name = info.name || 'Application';
+  const n = item.wins.length;
+  // Cartes plus petites quand il y a beaucoup de fenêtres, pour tenir sur l'écran.
+  const tw = Math.round(clamp((innerWidth - 40) / n - 14, 116, 220));
+  box.style.setProperty('--tw', `${tw}px`);
+  box.style.setProperty('--th', `${Math.round(tw * 0.6)}px`);
+  const ico = (cls) => (info.icon
+    ? h('img', { class: cls, src: info.icon, alt: '', draggable: 'false' })
+    : h('span', { class: `${cls} pk-letter`, style: `background: hsl(${hue(item.key)} 45% 42%)` }, name.charAt(0).toUpperCase()));
+  const cards = item.wins.map((w) => h('div', {
+    class: `pk-card${w.hwnd === S.tasks.active ? ' active' : ''}${w.minimized ? ' minimized' : ''}`,
+    role: 'button', tabindex: '0', 'data-hwnd': String(w.hwnd),
+    'aria-label': `${w.title || name}${w.minimized ? ' (réduite)' : ''}`,
+    onclick: () => { hidePeek(); invoke('activate', { hwnd: w.hwnd }); },
+    onkeydown: (e) => { if (e.key === 'Enter') { hidePeek(); invoke('activate', { hwnd: w.hwnd }); } },
+    // Clic molette : ferme la fenêtre, comme dans la barre des tâches de Windows.
+    onauxclick: (e) => { if (e.button === 1) invoke('close_window', { hwnd: w.hwnd }); },
+  },
+  h('div', { class: 'pk-head' },
+    ico('pk-app'),
+    h('span', { class: 'pk-title' }, w.title || name),
+    h('button', {
+      class: 'pk-close', 'aria-label': 'Fermer la fenêtre', title: 'Fermer',
+      onclick: (e) => { e.stopPropagation(); invoke('close_window', { hwnd: w.hwnd }); },
+    }, icon(I.close))),
+  h('div', { class: 'pk-thumb' }, ico('pk-ico'))));
+  box.replaceChildren(...cards);
+}
+
+function placePeek() {
+  const box = $('wpeek');
+  const a = peek.anchor.getBoundingClientRect();
+  const g = geom();
+  const w = box.offsetWidth;
+  box.style.left = `${Math.round(clamp(a.left + a.width / 2 - w / 2, 8, innerWidth - w - 8))}px`;
+  box.style.top = `${g.bottom ? g.bar_top - 6 - box.offsetHeight : g.bar_top + g.bar_height + 6}px`;
+}
+
+async function showPeek(el) {
+  const item = el._item;
+  if (!item?.wins.length) return hidePeek();
+  const job = ++peek.job;
+  const box = $('wpeek');
+  const already = peek.open;
+  peek.key = item.key;
+  peek.anchor = el;
+  peek.open = true;
+  box.hidden = false;
+  renderPeek(item);
+  placePeek();
+  await setShape('wpeek', rectOf(box));
+  if (job !== peek.job) return;
+  box.classList.add('open');
+  // Les miniatures ne s'animent pas : posées une fois la carte en place.
+  setTimeout(() => { if (job === peek.job) placeThumbs(); }, already ? 0 : 120);
+}
+
+async function placeThumbs() {
+  const box = $('wpeek');
+  const slots = [...box.querySelectorAll('.pk-card')].map((c) => {
+    const r = c.querySelector('.pk-thumb').getBoundingClientRect();
+    return { hwnd: Number(c.dataset.hwnd), x: r.x + 3, y: r.y + 3, w: r.width - 6, h: r.height - 6 };
+  });
+  const shown = await invoke('thumbs_show', { slots }).catch(() => []);
+  // Refermé entre-temps : les miniatures tout juste posées s'en vont aussi.
+  if (!peek.open) return invoke('thumbs_hide').catch(() => {});
+  for (const t of shown) box.querySelector(`.pk-card[data-hwnd="${t.hwnd}"]`)?.classList.toggle('no-thumb', !t.ok);
+}
+
+/** Liste des fenêtres changée (fermée, renommée, active) : les cartes suivent. */
+async function refreshPeek() {
+  if (!peek.open) return;
+  const el = dockEls.get(peek.key);
+  if (!el || !el.isConnected || !el._item.wins.length) return hidePeek();
+  const job = ++peek.job;
+  peek.anchor = el;
+  renderPeek(el._item);
+  placePeek();
+  await setShape('wpeek', rectOf($('wpeek')));
+  if (job === peek.job) placeThumbs();
+}
+
+function hidePeek() {
+  clearTimeout(peek.showTimer);
+  clearTimeout(peek.hideTimer);
+  if (!peek.open) return;
+  peek.open = false;
+  peek.key = null;
+  peek.anchor = null;
+  peek.job++;
+  invoke('thumbs_hide').catch(() => {});
+  const box = $('wpeek');
+  box.classList.remove('open');
+  setTimeout(() => {
+    if (peek.open) return;
+    box.hidden = true;
+    box.replaceChildren();
+    setShape('wpeek', null);
+  }, 140);
+}
+
 // =============================================================== écrans étroits
 // La barre se resserre par paliers plutôt que de passer sous l'îlot ou de couper l'horloge : d'abord les
 // détails (débits réseau, lieu de la météo, GPU…), jamais l'heure ni le quota. Les icônes du dock
@@ -392,10 +533,77 @@ const notes = { seen: -1, unread: 0, queue: [], cur: null, timer: 0, hover: fals
 let lastTrack = null;
 let lastRatio = 0;
 
-const mediaVisible = () => !!(S.media && (S.media.title || S.media.artist)) && S.config?.show_music !== false;
+// Chaque écran a son îlot : ce qui concerne une app s'affiche sur l'écran où elle a sa fenêtre (Spotify à
+// droite, Teams à gauche). Sans fenêtre connue : l'écran de la fenêtre active pour une notification, la
+// barre principale pour le reste. Toutes les barres font le même calcul : une seule affiche chaque chose.
 
-/** Un appel ne sonne que sur la barre de l'écran principal (une seule paire de boutons). */
-const callHere = () => S.call && LABEL === 'bar';
+/** Identifiant d'app sans les préfixes des clés du dock (« aumid: », « shell:appsfolder\\ »). */
+const appNorm = (id) => id.toLowerCase().replace(/^aumid:/, '').replace(/^shell:appsfolder\\/, '');
+
+/** Nom court d'une app : famille du paquet sans l'éditeur, ou exe sans extension. */
+function appStem(id) {
+  const s = appNorm(id);
+  if (s.includes('\\') || s.endsWith('.exe')) return s.split('\\').pop().replace(/\.exe$/, '');
+  return s.split('!')[0].split('_')[0];
+}
+
+/** Écran de la fenêtre de l'app `id` (identifiant d'app, famille de paquet ou chemin d'exe), ou null. */
+function appMon(id) {
+  if (!id) return null;
+  const low = appNorm(id);
+  const stem = appStem(id);
+  let best = null;
+  let score = 0;
+  for (const w of S.tasks?.windows || []) {
+    const key = appNorm(w.key);
+    const ws = appStem(w.key);
+    const sc = key === low ? 3 : ws === stem ? 2 : stem.length >= 4 && ws.length >= 4 && (ws.startsWith(stem) || stem.startsWith(ws)) ? 1 : 0;
+    if (!sc) continue;
+    // À score égal : la fenêtre active, puis une fenêtre non réduite (la liste va du premier plan au fond).
+    const rank = sc * 4 + (w.hwnd === S.tasks.active ? 2 : 0) + (w.minimized ? 0 : 1);
+    if (rank > score) { score = rank; best = w; }
+  }
+  return best?.mon || null;
+}
+
+const activeMon = () => (S.tasks?.windows || []).find((w) => w.hwnd === S.tasks.active)?.mon || null;
+
+/** Vrai sur la barre de l'écran `mon` ; écran inconnu ou sans barre : la barre principale. */
+function onMyScreen(mon) {
+  const g = geom();
+  const bars = Object.values(S.geometry || {});
+  if (!mon || !g.mon || !bars.some((b) => b.mon === mon)) return !!g.main;
+  return g.mon === mon;
+}
+
+const mediaOn = () => !!(S.media && (S.media.title || S.media.artist)) && S.config?.show_music !== false;
+/** La musique, sur l'écran du lecteur. */
+const mediaVisible = () => mediaOn() && onMyScreen(appMon(S.media.app));
+
+/** Un appel Teams sonne sur l'écran de Teams (une seule paire de boutons). */
+const callHere = () => S.call && onMyScreen(appMon('msteams_8wekyb3d8bbwe!msteams'));
+
+/** Micro et caméra utilisés par une app de cet écran. */
+function privHere() {
+  const mine = (list) => (list || []).filter((r) => onMyScreen(appMon(r.id)));
+  return { mic: mine(S.privacy?.mic), cam: mine(S.privacy?.cam) };
+}
+
+/** Une fenêtre a changé d'écran ou d'app active : chaque îlot reprend ce qui le concerne. */
+const route = { media: null, call: null, priv: '' };
+function reroute() {
+  const media = mediaVisible();
+  const call = !!callHere();
+  const priv = JSON.stringify(privHere());
+  if (media !== route.media) {
+    route.media = media;
+    // Même morceau, autre écran : pas l'ouverture en grand d'un nouveau morceau.
+    if (media) lastTrack = `${S.media.title}\u0001${S.media.artist}`;
+    renderMedia(); renderArt(); renderLive();
+  }
+  if (call !== route.call) { route.call = call; renderCall(); }
+  if (priv !== route.priv) { route.priv = priv; tickLive(); }
+}
 // Priorités : appel, indicateur rapide (volume, Verr. Maj…), notification, musique, activité en continu.
 function islandMode() {
   if (callHere()) return 'call';
@@ -501,7 +709,8 @@ function showToast(t, ms = 1500) {
 // Toutes les notifications des applications (notifs.rs) passent par l'îlot de la barre principale : photo
 // ou icône, application, titre, texte. Clic : ouvre ; croix : retire. Pendant une réunion (micro actif),
 // elles se font discrètes (titre seul, moins longtemps) ; « Ne pas déranger » les garde pour le volet.
-const alertsHere = () => LABEL === 'bar';
+/** Une notification s'affiche sur l'écran de son app, sinon sur celui où l'on travaille. */
+const alertHere = (it) => onMyScreen(appMon(it.app) || activeMon());
 const inMeeting = () => (S.privacy?.mic || []).length > 0;
 
 function ago(ms) {
@@ -542,8 +751,9 @@ function onNotifications() {
       notes.shown.set(k, now);
       return !last || now - last > 15 * 60_000;
     });
-    if (loud.length && !S.config?.quiet && S.config?.island_notifications !== false && alertsHere()) {
-      notes.queue.push(...loud);
+    const mine = loud.filter(alertHere);
+    if (mine.length && !S.config?.quiet && S.config?.island_notifications !== false) {
+      notes.queue.push(...mine);
       nextAlert();
     }
   }
@@ -552,7 +762,7 @@ function onNotifications() {
 
 /** Alerte de maxbar elle-même (minuteur terminé…), même présentation qu'une notification. */
 function localAlert(a) {
-  if (!alertsHere()) return;
+  if (!onMyScreen(activeMon())) return;
   notes.queue.push({ ...a, local: true, id: `l${++notes.local}` });
   nextAlert();
 }
@@ -734,7 +944,7 @@ function clockText(ms) {
   return hh ? `${hh}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 const liveTimer = () => (S.timer && (S.timer.ends_at || S.timer.left) ? S.timer : null);
-const liveVisible = () => !!(liveTimer() || (S.privacy?.mic || []).length || (S.privacy?.cam || []).length);
+const liveVisible = () => { const p = privHere(); return !!(liveTimer() || p.mic.length || p.cam.length); };
 
 function ringSvg(frac) {
   const c = 2 * Math.PI * 7;
@@ -747,8 +957,7 @@ function chip(cls, markup, text, title) {
 
 function renderLive() {
   const t = liveTimer();
-  const mic = S.privacy?.mic || [];
-  const cam = S.privacy?.cam || [];
+  const { mic, cam } = privHere();
   const rec = cam.length ? cam : mic;
   const since = rec.length ? Math.min(...rec.map((r) => r.since)) : 0;
   const recText = rec.length ? clockText(Math.max(0, Date.now() - since)) : '';
@@ -802,8 +1011,9 @@ function toggleTimer() {
 function checkTimerDone(t, left) {
   if (!t || !t.ends_at || left > 0 || island.timerDone === t.id) return;
   island.timerDone = t.id;
-  if (!alertsHere()) return;
-  invoke('chime').catch(() => {});
+  // Le son et l'arrêt une seule fois (barre principale) ; l'alerte sur l'écran où l'on travaille.
+  const main = !!geom().main;
+  if (main) invoke('chime').catch(() => {});
   const label = t.label;
   localAlert({
     app: 'Minuteur', icon: I.timer, sticky: true,
@@ -814,7 +1024,7 @@ function checkTimerDone(t, left) {
       { label: 'Relancer', run: () => invoke('timer_set', { seconds: t.total / 1000, label }) },
     ],
   });
-  invoke('timer_set', { seconds: 0 });
+  if (main) invoke('timer_set', { seconds: 0 });
 }
 
 /** Rafraîchit chaque seconde tant qu'une activité tourne. */
@@ -1935,6 +2145,7 @@ function placePop() {
 }
 
 async function openPop(name, anchor) {
+  hidePeek();
   if (pop.name === name) return closePop();
   if (pop.name) POP_HOOKS[pop.name]?.close?.();
   closeDrawer();
@@ -2093,6 +2304,7 @@ function tickDrawer() {
 
 async function openDrawer() {
   if (drawer.open) return closeDrawer();
+  hidePeek();
   closePop();
   collapseIsland();
   clearTimeout(drawer.timer);
@@ -2140,6 +2352,7 @@ function refreshDrawer(topic) {
 }
 
 function closeAll() {
+  hidePeek();
   closePop();
   closeDrawer();
   collapseIsland();
@@ -2170,9 +2383,9 @@ function applyConfig() {
 
 const RENDER = {
   config: () => { applyConfig(); renderDock(); renderMedia(); renderStats(); renderWeather(); renderSlots(); renderNotifBadge(); },
-  geometry: () => { applyGeometry(); renderDock(); },
+  geometry: () => { applyGeometry(); renderDock(); reroute(); },
   pins: renderDock,
-  tasks: renderDock,
+  tasks: () => { renderDock(); reroute(); refreshPeek(); },
   apps: renderDock,
   media: () => { renderMedia(); renderLive(); },
   art: renderArt,
@@ -2201,6 +2414,9 @@ function wire() {
   // Clic sur Démarrer, loupe et réseau : câblés par launcher.js et quick.js.
   $('start').addEventListener('contextmenu', (e) => { e.preventDefault(); closeAll(); invoke('shortcut', { name: 'power' }); });
   $('peek').addEventListener('click', () => { closeAll(); invoke('shortcut', { name: 'desktop' }); });
+  // Aperçus des fenêtres : restent ouverts tant que la souris passe de l'icône aux cartes.
+  $('wpeek').addEventListener('mouseenter', () => clearTimeout(peek.hideTimer));
+  $('wpeek').addEventListener('mouseleave', peekLeave);
   $('tray-btn').addEventListener('click', () => { if (!drag.justDropped) openPop('tray', $('tray-btn')); });
   for (const [key, item] of Object.entries(BUILTINS)) item.el.addEventListener('click', (e) => { if (!drag.justDropped) item.run(e.currentTarget); });
   wireDrag();

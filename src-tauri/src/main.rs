@@ -18,6 +18,7 @@ mod sys;
 mod tasks;
 mod notifs;
 mod teams;
+mod thumbs;
 mod tray;
 mod watchdog;
 mod weather;
@@ -83,6 +84,23 @@ fn snapshot(store: tauri::State<Store>) -> Map<String, Value> {
 #[tauri::command]
 fn activate(hwnd: isize) {
     tasks::activate(hwnd);
+}
+
+/// Ferme une fenêtre (bouton × d'un aperçu du dock).
+#[tauri::command]
+fn close_window(hwnd: isize) {
+    tasks::close(hwnd);
+}
+
+/// Aperçus en direct des fenêtres survolées dans le dock, aux emplacements donnés par la page.
+#[tauri::command]
+fn thumbs_show(window: WebviewWindow, slots: Vec<thumbs::Slot>) -> Vec<thumbs::Shown> {
+    thumbs::show(window.label(), slots)
+}
+
+#[tauri::command]
+fn thumbs_hide(window: WebviewWindow) {
+    thumbs::hide(window.label());
 }
 
 #[tauri::command]
@@ -476,6 +494,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             activate,
+            close_window,
+            thumbs_show,
+            thumbs_hide,
             launch,
             media_control,
             set_shapes,

@@ -145,6 +145,20 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 }
 .edge-bottom .app .dot { bottom: auto; top: 2px; }
 .app.multi .dot { width: 9px; }
+/* Plusieurs fenêtres : leur nombre sous l'icône, qui remonte un peu pour lui laisser la place. */
+.app .count {
+  position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
+  min-width: 13px; height: 11px; padding: 0 3px; border-radius: 6px;
+  font-size: 8.5px; line-height: 11px; font-weight: 700; font-style: normal; text-align: center; font-variant-numeric: tabular-nums;
+  color: #fff; background: rgba(255, 255, 255, 0.17);
+  transition: background 0.25s, color 0.25s;
+}
+.app .count[hidden] { display: none; }
+.edge-bottom .app .count { bottom: auto; top: 0; }
+.app.active .count { background: var(--violet); color: #0b0b11; }
+.app.minimized:not(.active) .count { opacity: 0.6; }
+.app.multi img, .app.multi .letter { translate: 0 -3px; }
+.edge-bottom .app.multi img, .edge-bottom .app.multi .letter { translate: 0 3px; }
 .app.active .dot { width: 16px; background: var(--violet); }
 .app.minimized:not(.active) .dot { opacity: 0.45; }
 .app.enter { animation: app-in 0.45s var(--bounce) both; }
@@ -354,6 +368,42 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 .c-btn:active { transform: scale(0.9); }
 @keyframes c-shake { 0%, 60%, 100% { transform: rotate(0); } 66% { transform: rotate(-14deg); } 74% { transform: rotate(12deg); } 82% { transform: rotate(-8deg); } 90% { transform: rotate(5deg); } }
 @media (prefers-reduced-motion: reduce) { .c-avatar::after, .c-btn.accept svg { animation: none; } }
+
+/* ---------- aperçus des fenêtres (survol du dock) ---------- */
+.wpeek {
+  position: absolute; z-index: 11; left: 0; top: 0;
+  display: flex; gap: 6px; padding: 7px;
+  background: var(--glass); border-radius: 16px; box-shadow: var(--shadow);
+  opacity: 0; transition: opacity 0.12s;
+}
+.wpeek[hidden] { display: none; }
+.wpeek.open { opacity: 1; }
+.pk-card {
+  width: var(--tw, 220px); display: flex; flex-direction: column; gap: 6px; padding: 6px;
+  border-radius: 11px; cursor: pointer; outline: none; transition: background 0.15s;
+}
+.pk-card:hover, .pk-card:focus-visible { background: var(--hover); }
+.pk-card.active .pk-thumb { box-shadow: inset 0 0 0 1.5px rgba(148, 136, 255, 0.6); }
+.pk-head { display: flex; align-items: center; gap: 6px; height: 20px; padding-left: 2px; font-size: 11.5px; }
+.pk-app { width: 14px; height: 14px; flex: none; border-radius: 3px; }
+.pk-letter { display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 8px; }
+.pk-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-card.minimized .pk-title { color: var(--muted); }
+.pk-close {
+  flex: none; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center;
+  color: var(--muted); opacity: 0; transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.pk-close svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.pk-card:hover .pk-close, .pk-close:focus-visible { opacity: 1; }
+.pk-close:hover { background: rgba(242, 103, 95, 0.9); color: #fff; }
+.pk-thumb {
+  position: relative; height: var(--th, 132px); border-radius: 8px;
+  display: grid; place-items: center; background: rgba(255, 255, 255, 0.04);
+}
+/* Icône de l'app, visible seulement quand Windows n'a pas d'image de la fenêtre. */
+.pk-ico { width: 40px; height: 40px; border-radius: 10px; opacity: 0; transition: opacity 0.15s; }
+.pk-ico.pk-letter { font-size: 18px; }
+.pk-card.no-thumb .pk-ico { opacity: 0.9; }
 
 /* ---------- notification ---------- */
 .v-alert { display: flex; align-items: flex-start; gap: 12px; width: 384px; padding: 12px 12px 12px 12px; }

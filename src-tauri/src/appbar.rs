@@ -127,6 +127,11 @@ pub fn hwnd() -> HWND {
     BARS.lock().unwrap().iter().find(|b| b.label == MAIN).map_or(HWND::default(), |b| as_hwnd(b.hwnd))
 }
 
+/// Fenêtre et échelle (pixels physiques par pixel CSS) de la barre `label`.
+pub fn bar_window(label: &str) -> Option<(HWND, f64)> {
+    BARS.lock().unwrap().iter().find(|b| b.label == label).map(|b| (as_hwnd(b.hwnd), b.scale.max(1.0)))
+}
+
 /// Une des barres (affichée ou non).
 pub fn is_bar(h: HWND) -> bool {
     !h.is_invalid() && BARS.lock().unwrap().iter().any(|b| b.hwnd == h.0 as isize)
