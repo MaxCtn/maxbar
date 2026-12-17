@@ -473,6 +473,9 @@
       togglePlans();
     } else if (d.open) {
       openSettings(d.open);
+    } else if (d.shortcut === 'project') {
+      // Le volet Projeter de maxbar, pas celui de Windows.
+      openProject();
     } else if (d.shortcut) {
       closeAll();
       invoke('quick_shortcut', { name: d.shortcut }).catch(() => {});

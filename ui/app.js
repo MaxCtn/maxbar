@@ -326,14 +326,18 @@ function appButton(item) {
     letter.textContent = name.trim().charAt(0).toUpperCase();
     letter.style.background = `hsl(${hue(item.key)} 45% 42%)`;
   }
-  const n = item.wins.length;
-  if (n > 0) el.classList.remove('launching');
-  el.classList.toggle('running', n > 0);
+  // Le chiffre compte les fenêtres de cet écran (la barre principale montre aussi les apps ouvertes
+  // ailleurs : un simple trait, sans chiffre). Un clic ne parcourt que celles-là.
+  const g = geom();
+  const all = item.wins.length;
+  const n = item.wins.filter((w) => !g.mon || w.mon === g.mon).length;
+  if (all > 0) el.classList.remove('launching');
+  el.classList.toggle('running', all > 0);
   el.classList.toggle('multi', n > 1);
   el.classList.toggle('active', item.wins.some((w) => w.hwnd === S.tasks.active));
-  el.classList.toggle('minimized', n > 0 && item.wins.every((w) => w.minimized));
-  // App ouverte : son nombre de fenêtres sous l'icône, à la place du trait.
-  el.querySelector('.dot').hidden = true;
+  el.classList.toggle('minimized', all > 0 && item.wins.every((w) => w.minimized));
+  el.classList.toggle('elsewhere', all > 0 && n === 0);
+  el.querySelector('.dot').hidden = !(all > 0 && n === 0);
   const count = el.querySelector('.count');
   count.hidden = n < 1;
   const txt = n > 9 ? '9+' : String(n);
@@ -344,9 +348,11 @@ function appButton(item) {
       count.animate([{ transform: 'translateX(-50%) scale(1.45)' }, { transform: 'translateX(-50%) scale(1)' }], { duration: 340, easing: EASE_OUT });
     }
   }
-  const label = n === 0 ? name : n === 1 ? `${name} — ${item.wins[0].title}` : `${name} — ${n} fenêtres`;
+  const label = all === 0 ? name
+    : n === 0 ? `${name} — ouverte sur un autre écran`
+    : n === 1 ? `${name} — ${item.wins.find((w) => !g.mon || w.mon === g.mon).title}` : `${name} — ${n} fenêtres`;
   // Une app ouverte montre ses aperçus au survol : pas de bulle d'aide par-dessus.
-  el.title = n === 0 ? label : '';
+  el.title = all === 0 ? label : '';
   el.setAttribute('aria-label', label);
   return el;
 }

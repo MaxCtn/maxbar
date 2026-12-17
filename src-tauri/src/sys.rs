@@ -143,12 +143,18 @@ pub fn open(target: &str) {
 
 /// Appuie puis relâche une combinaison (ex. Win, Win+N).
 pub fn press(keys: &[VIRTUAL_KEY]) {
+    press_with(keys, 0);
+}
+
+/// `press` en marquant les frappes (`extra`) : le hook de la touche Win les laisse passer sans les compter.
+pub fn press_with(keys: &[VIRTUAL_KEY], extra: usize) {
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                dwExtraInfo: extra,
                 ..Default::default()
             },
         },

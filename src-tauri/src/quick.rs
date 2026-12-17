@@ -463,7 +463,13 @@ pub async fn quick_set_power_plan(guid: String) -> Result<(), String> {
 
 /// Volets du shell sans équivalent maxbar : projection, cast, capture d'écran.
 #[tauri::command]
-pub fn quick_shortcut(name: String) {
+pub fn quick_shortcut(window: tauri::WebviewWindow, name: String) {
+    // Caster : le volet de Windows (seul moyen de lancer une diffusion), sur l'écran de cette barre.
+    if name == "cast" {
+        if let Some((bar, _)) = crate::appbar::bar_window(window.label()) {
+            return crate::shellui::open_on(&[VK_LWIN, VK_K], bar);
+        }
+    }
     let keys: &[VIRTUAL_KEY] = match name.as_str() {
         "project" => &[VK_LWIN, VK_P],
         "cast" => &[VK_LWIN, VK_K],

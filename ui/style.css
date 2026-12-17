@@ -165,6 +165,8 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 .edge-bottom .app.running img, .edge-bottom .app.running .letter { translate: 0 3px; }
 .app.active .dot { width: 16px; background: var(--violet); }
 .app.minimized:not(.active) .dot { opacity: 0.45; }
+/* Ouverte seulement sur un autre écran (barre principale) : un trait discret, sans chiffre. */
+.app.elsewhere .dot { opacity: 0.5; }
 .app.enter { animation: app-in 0.42s var(--out) both; }
 /* Dock parcouru au clavier (Win+T). */
 .app:focus-visible { outline: none; background: var(--hover); box-shadow: inset 0 0 0 1.5px var(--violet); }

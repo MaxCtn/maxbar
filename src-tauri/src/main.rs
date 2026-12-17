@@ -14,6 +14,7 @@ mod network;
 mod pins;
 mod quick;
 mod stats;
+mod shellui;
 mod sys;
 mod tasks;
 mod notifs;
@@ -258,6 +259,12 @@ fn keyboard_layout(id: isize) {
 fn shortcut(window: WebviewWindow, name: String) {
     if matches!(name.as_str(), "settings" | "sound" | "mixer" | "keyboard" | "taskmgr") {
         follow(&window, if name == "taskmgr" { "" } else { "ms-settings:" });
+    }
+    // Centre de notifications de Windows : sur l'écran de la barre d'où on l'ouvre.
+    if name == "notifications" {
+        if let Some((bar, _)) = appbar::bar_window(window.label()) {
+            return shellui::open_on(&[VK_LWIN, VK_N], bar);
+        }
     }
     let keys: &[VIRTUAL_KEY] = match name.as_str() {
         "power" => &[VK_LWIN, VK_X],

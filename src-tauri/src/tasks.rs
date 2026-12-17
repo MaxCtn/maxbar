@@ -792,9 +792,6 @@ unsafe extern "system" fn on_event(
         EVENT_OBJECT_SHOW | EVENT_SYSTEM_MOVESIZEEND => appbar::keep_clear(h),
         _ => {}
     }
-    if event == EVENT_SYSTEM_MOVESIZEEND {
-        return;
-    }
     let ev = if event == EVENT_SYSTEM_FOREGROUND { Ev::Foreground(h.0 as isize) } else { Ev::Dirty };
     if let Some(tx) = TX.get() {
         let _ = tx.send(ev);

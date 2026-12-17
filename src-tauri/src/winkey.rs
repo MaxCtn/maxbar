@@ -6,7 +6,9 @@
 //! (paramètres rapides), Win+N et Win+Maj+V (notifications), Win+W et Win+Alt+D (volet agenda et météo), Win+V
 //! (presse-papiers), Win+Ctrl+V (son), Win+B (icônes cachées), Win+P (projeter), Win+T (dock au clavier),
 //! Win+Espace (clavier suivant), Win+1…9 (apps du dock ; avec Maj : nouvelle fenêtre, Ctrl : fenêtre
-//! suivante, Alt : menu de l'app) et Ctrl+Échap (lanceur). Les touches volume et musique sont traitées par
+//! suivante, Alt : menu de l'app) et Ctrl+Échap (lanceur). Ceux qui n'ont pas d'équivalent s'ouvrent au moins
+//! sur l'écran où l'on travaille, pas sur l'écran principal : Win+K (volet Caster de Windows, déplacé), Win+I
+//! et Win+U (Paramètres, agrandis), Win+E (Explorateur). Les touches volume et musique sont traitées par
 //! maxbar : plus de bandeau de volume Windows. Toutes les autres combinaisons passent intactes. Pour que
 //! Windows n'ouvre pas son propre menu, une frappe factice est glissée juste avant le relâchement : il croit
 //! alors à une combinaison.
@@ -29,7 +31,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CAPITAL,
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
     KEYEVENTF_KEYUP, MOUSEINPUT, VIRTUAL_KEY, VK_A, VK_B, VK_CONTROL, VK_D, VK_ESCAPE, VK_LWIN,
-    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_N, VK_P, VK_Q, VK_R, VK_RWIN, VK_S,
+    VK_E, VK_I, VK_K, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_N, VK_P, VK_Q, VK_R,
+    VK_RWIN, VK_S, VK_U,
     VK_SHIFT, VK_SPACE, VK_T, VK_V, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP, VK_W, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -39,10 +42,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_TIMER, WM_USER, WM_XBUTTONDOWN,
 };
 
-use crate::{appbar, audio, keyboard, media, tasks};
+use crate::{appbar, audio, keyboard, media, shellui, sys, tasks};
 
 /// Signature de nos propres frappes injectées (dwExtraInfo) : le hook les laisse passer sans les compter.
-const TAG: usize = 0x6D61_7862;
+pub(crate) const TAG: usize = 0x6D61_7862;
 /// Touche virtuelle sans usage, envoyée pour « masquer » le relâchement de Win.
 /// Même choix que PowerToys Keyboard Manager (DUMMY_KEY, licence MIT).
 const DUMMY: VIRTUAL_KEY = VIRTUAL_KEY(0xFF);
@@ -81,6 +84,12 @@ const DOCK_NAV: u8 = 51;
 const SOUND: u8 = 52;
 const LANG_NEXT: u8 = 53;
 const LANG_PREV: u8 = 54;
+const CAST: u8 = 55;
+const SETTINGS: u8 = 56;
+const EXPLORER: u8 = 57;
+const ACCESS: u8 = 58;
+/// Win+flèche : une fenêtre a pu changer d'écran (Win+Maj+flèche) sans qu'aucun événement ne le dise.
+static ARROWS: AtomicBool = AtomicBool::new(false);
 
 /// Touches de modification, en bits pour `win_action`.
 const CTRL: u8 = 1;
@@ -164,8 +173,33 @@ fn serve(app: AppHandle) {
                 let _ = app.emit("hotkey", serde_json::json!({ "action": "caps", "on": on, "label": label }));
             }
         }
+        if ARROWS.swap(false, Relaxed) {
+            thread::spawn(|| {
+                thread::sleep(std::time::Duration::from_millis(350));
+                tasks::poke();
+            });
+        }
         let request = REQUEST.swap(0, Relaxed);
         if request == 0 || appbar::fullscreen_anywhere() {
+            continue;
+        }
+        // Raccourcis sans équivalent dans maxbar : ce qu'ils ouvrent arrive sur l'écran où se trouve la souris.
+        if matches!(request, CAST | SETTINGS | EXPLORER | ACCESS) {
+            let Some((_, bar)) = appbar::launcher_bar() else { continue };
+            if request == CAST {
+                // Win encore tenue : Windows la voit déjà, seul K est rejoué.
+                let keys: &'static [VIRTUAL_KEY] = if win_down() { &[VK_K] } else { &[VK_LWIN, VK_K] };
+                shellui::open_on(keys, bar);
+            } else {
+                // Premier plan pris d'abord : la fenêtre ouverte peut ainsi passer devant.
+                bring_to_front(bar);
+                tasks::follow(bar, request != EXPLORER);
+                sys::open(match request {
+                    SETTINGS => "ms-settings:",
+                    ACCESS => "ms-settings:easeofaccess",
+                    _ => "explorer.exe",
+                });
+            }
             continue;
         }
         // Win+Espace : disposition suivante de la fenêtre active, sans lui prendre le focus (l'îlot l'annonce).
@@ -407,8 +441,8 @@ fn mods() -> u8 {
     (is_down(VK_CONTROL) as u8 * CTRL) | (is_down(VK_SHIFT) as u8 * SHIFT) | (is_down(VK_MENU) as u8 * ALT)
 }
 
-/// Raccourci Win(+Ctrl, Maj ou Alt)+touche repris par maxbar. Les autres (Win+Maj+S, Win+Ctrl+D, Win+E,
-/// Win+L, Win+flèches...) restent à Windows.
+/// Raccourci Win(+Ctrl, Maj ou Alt)+touche repris par maxbar. Les autres (Win+Maj+S, Win+Ctrl+D, Win+L,
+/// Win+flèches...) restent à Windows.
 fn win_action(vk: u32, mods: u8) -> Option<u8> {
     if (0x31..=0x39).contains(&vk) {
         let n = (vk - 0x31) as u8;
@@ -434,6 +468,10 @@ fn win_action(vk: u32, mods: u8) -> Option<u8> {
         (VK_T, 0) => Some(DOCK_NAV),
         (VK_SPACE, 0) => Some(LANG_NEXT),
         (VK_SPACE, SHIFT) => Some(LANG_PREV),
+        (VK_K, 0) => Some(CAST),
+        (VK_I, 0) => Some(SETTINGS),
+        (VK_E, 0) => Some(EXPLORER),
+        (VK_U, 0) => Some(ACCESS),
         _ => None,
     }
 }
@@ -500,6 +538,10 @@ fn on_key(k: &KBDLLHOOKSTRUCT) -> bool {
     // une touche Win injectée (sys::press, remappeur, clavier visuel) garde son comportement natif.
     let physical = !k.flags.contains(LLKHF_INJECTED);
     let state = STATE.load(Relaxed);
+    if physical && !up && (0x25..=0x28).contains(&vk) && win_down() {
+        ARROWS.store(true, Relaxed);
+        wake();
+    }
 
     if let (Some(bit), true, false) = (bit, physical, up) {
         if EATEN.load(Relaxed) & bit != 0 {
