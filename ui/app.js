@@ -299,10 +299,10 @@ function appButton(item) {
   el.classList.toggle('multi', n > 1);
   el.classList.toggle('active', item.wins.some((w) => w.hwnd === S.tasks.active));
   el.classList.toggle('minimized', n > 0 && item.wins.every((w) => w.minimized));
-  // Plusieurs fenêtres : leur nombre sous l'icône, à la place du trait.
-  el.querySelector('.dot').hidden = n === 0 || n > 1;
+  // App ouverte : son nombre de fenêtres sous l'icône, à la place du trait.
+  el.querySelector('.dot').hidden = true;
   const count = el.querySelector('.count');
-  count.hidden = n < 2;
+  count.hidden = n < 1;
   count.textContent = n > 9 ? '9+' : String(n);
   const label = n === 0 ? name : n === 1 ? `${name} — ${item.wins[0].title}` : `${name} — ${n} fenêtres`;
   // Une app ouverte montre ses aperçus au survol : pas de bulle d'aide par-dessus.
@@ -352,8 +352,15 @@ function launch(item, el) {
 }
 
 function onAppClick(item, el) {
-  const wins = item.wins;
-  if (!wins.length) return item.path && launch(item, el);
+  // Les fenêtres de l'app sur l'écran de cette barre. Ouverte seulement sur un autre écran : sa fenêtre
+  // (l'active, sinon la plus récente) vient ici plutôt que d'en ouvrir une nouvelle.
+  const g = geom();
+  const wins = item.wins.filter((w) => !g.mon || w.mon === g.mon);
+  if (!wins.length) {
+    const away = (S.tasks?.windows || []).filter((w) => w.key === item.key);
+    if (away.length) return invoke('bring_here', { hwnd: (away.find((w) => w.hwnd === S.tasks.active) || away[0]).hwnd });
+    return item.path && launch(item, el);
+  }
   if (wins.length === 1) return invoke('activate', { hwnd: wins[0].hwnd });
   const i = wins.findIndex((w) => w.hwnd === S.tasks.active);
   invoke('activate', { hwnd: (i < 0 ? wins[0] : wins[(i + 1) % wins.length]).hwnd });

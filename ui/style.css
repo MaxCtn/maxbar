@@ -145,7 +145,7 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 }
 .edge-bottom .app .dot { bottom: auto; top: 2px; }
 .app.multi .dot { width: 9px; }
-/* Plusieurs fenêtres : leur nombre sous l'icône, qui remonte un peu pour lui laisser la place. */
+/* App ouverte : son nombre de fenêtres sous l'icône, qui remonte un peu pour lui laisser la place. */
 .app .count {
   position: absolute; bottom: 0; left: 50%; transform: translateX(-50%);
   min-width: 13px; height: 11px; padding: 0 3px; border-radius: 6px;
@@ -157,8 +157,8 @@ body.ready .edge-bottom .zone { animation-name: zone-in-up; }
 .edge-bottom .app .count { bottom: auto; top: 0; }
 .app.active .count { background: var(--violet); color: #0b0b11; }
 .app.minimized:not(.active) .count { opacity: 0.6; }
-.app.multi img, .app.multi .letter { translate: 0 -3px; }
-.edge-bottom .app.multi img, .edge-bottom .app.multi .letter { translate: 0 3px; }
+.app.running img, .app.running .letter { translate: 0 -3px; }
+.edge-bottom .app.running img, .edge-bottom .app.running .letter { translate: 0 3px; }
 .app.active .dot { width: 16px; background: var(--violet); }
 .app.minimized:not(.active) .dot { opacity: 0.45; }
 .app.enter { animation: app-in 0.45s var(--bounce) both; }

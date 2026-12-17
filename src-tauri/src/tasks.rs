@@ -14,7 +14,12 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use windows::core::{Interface, BOOL, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FALSE, HWND, LPARAM, PROPERTYKEY, TRUE, WPARAM};
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
 };
@@ -27,7 +32,9 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumChildWindows, EnumWindows, GetAncestor, GetForegroundWindow, GetMessageW, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, IsZoomed, SetWindowPlacement, SW_MAXIMIZE, SW_SHOWNORMAL, WINDOWPLACEMENT, WINDOWPLACEMENT_FLAGS,
+    WPF_RESTORETOMAXIMIZED,
     PostMessageW, SetForegroundWindow, ShowWindow, TranslateMessage, CHILDID_SELF, EVENT_OBJECT_CLOAKED,
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
     EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
@@ -553,11 +560,59 @@ pub fn activate(hwnd: isize) {
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
         }
-        if !SetForegroundWindow(h).as_bool() {
-            // Verrou de premier plan : une frappe Alt factice débloque SetForegroundWindow.
-            sys::press(&[VK_MENU]);
-            let _ = SetForegroundWindow(h);
+        foreground(h);
+    }
+}
+
+unsafe fn foreground(h: HWND) {
+    if !SetForegroundWindow(h).as_bool() {
+        // Verrou de premier plan : une frappe Alt factice débloque SetForegroundWindow.
+        sys::press(&[VK_MENU]);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Amène une fenêtre sur l'écran de la barre `bar` et la met devant : même place dans la zone de travail
+/// (resserrée si elle ne tient pas), toujours agrandie si elle l'était. Une fenêtre réduite revient ouverte.
+pub fn bring_to(hwnd: isize, bar: HWND) {
+    let h = HWND(hwnd as *mut c_void);
+    unsafe {
+        let work = |m: HMONITOR| {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            GetMonitorInfoW(m, &mut mi).as_bool().then_some(mi.rcWork)
+        };
+        // Une fenêtre réduite compte pour l'écran où elle reviendra.
+        let src = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let dst = MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST);
+        let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        let (Some(sw), Some(dw)) = (work(src), work(dst)) else { return activate(hwnd) };
+        if src == dst || GetWindowPlacement(h, &mut wp).is_err() {
+            return activate(hwnd);
         }
+        // rcNormalPosition est en coordonnées de l'espace de travail (origine : zone de travail de l'écran
+        // principal) : seuls les écarts comptent, sauf pour borner à la zone de travail d'arrivée.
+        let origin = work(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY)).unwrap_or_default();
+        let dws = RECT {
+            left: dw.left - origin.left,
+            top: dw.top - origin.top,
+            right: dw.right - origin.left,
+            bottom: dw.bottom - origin.top,
+        };
+        let r = wp.rcNormalPosition;
+        let (w, hh) = ((r.right - r.left).min(dw.right - dw.left), (r.bottom - r.top).min(dw.bottom - dw.top));
+        let left = (r.left + dw.left - sw.left).clamp(dws.left, dws.right - w);
+        let top = (r.top + dw.top - sw.top).clamp(dws.top, dws.bottom - hh);
+        wp.rcNormalPosition = RECT { left, top, right: left + w, bottom: top + hh };
+        let maximized = IsZoomed(h).as_bool()
+            || (IsIconic(h).as_bool() && wp.flags.contains(WPF_RESTORETOMAXIMIZED));
+        // Agrandie : d'abord posée à sa place normale sur l'autre écran, puis agrandie là-bas.
+        wp.showCmd = SW_SHOWNORMAL.0 as u32;
+        wp.flags = WINDOWPLACEMENT_FLAGS(0);
+        let _ = SetWindowPlacement(h, &wp);
+        if maximized {
+            let _ = ShowWindow(h, SW_MAXIMIZE);
+        }
+        foreground(h);
     }
 }
 

@@ -86,6 +86,15 @@ fn activate(hwnd: isize) {
     tasks::activate(hwnd);
 }
 
+/// Clic sur une app ouverte sur un autre écran : sa fenêtre vient sur l'écran de la barre cliquée.
+#[tauri::command]
+fn bring_here(window: WebviewWindow, hwnd: isize) {
+    match appbar::bar_window(window.label()) {
+        Some((bar, _)) => tasks::bring_to(hwnd, bar),
+        None => tasks::activate(hwnd),
+    }
+}
+
 /// Ferme une fenêtre (bouton × d'un aperçu du dock).
 #[tauri::command]
 fn close_window(hwnd: isize) {
@@ -495,6 +504,7 @@ fn main() {
             snapshot,
             activate,
             close_window,
+            bring_here,
             thumbs_show,
             thumbs_hide,
             launch,
