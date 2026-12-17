@@ -90,6 +90,8 @@ pub struct Adapter {
     ipv6: Vec<String>,
     gateways: Vec<String>,
     dns: Vec<String>,
+    /// Domaine DNS propre à la connexion (ex. le domaine de l'entreprise) : repère stable d'un réseau filaire.
+    dns_suffix: String,
     mac: String,
     /// Débit du lien en bit/s.
     speed: Option<u64>,
@@ -124,6 +126,23 @@ pub async fn network_info() -> Option<NetworkInfo> {
         }
     })
     .await
+}
+
+/// Repère du réseau en cours, stable d'un jour à l'autre : nom du Wi-Fi, sinon domaine DNS de la connexion
+/// principale, sinon sa passerelle. Sert à retenir des réglages par lieu (ville de la météo).
+pub fn key() -> Option<(String, String)> {
+    let list = adapters();
+    let a = list.iter().find(|a| a.primary)?;
+    if a.kind == "wifi" {
+        if let Some((ssid, _)) = current_wifi() {
+            return Some((format!("wifi:{ssid}"), ssid));
+        }
+    }
+    if !a.dns_suffix.is_empty() {
+        return Some((format!("dns:{}", a.dns_suffix.to_lowercase()), a.dns_suffix.clone()));
+    }
+    let gw = a.gateways.first()?;
+    Some((format!("gw:{gw}"), a.name.clone()))
 }
 
 fn adapters() -> Vec<Adapter> {
@@ -227,6 +246,7 @@ unsafe fn adapter(a: &IP_ADAPTER_ADDRESSES_LH) -> Option<Adapter> {
         ipv6,
         gateways,
         dns,
+        dns_suffix: text(a.DnsSuffix),
         mac,
         speed,
         primary: false,

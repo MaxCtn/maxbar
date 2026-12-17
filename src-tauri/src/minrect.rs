@@ -42,30 +42,40 @@ pub struct Button {
     h: f64,
 }
 
-static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
+/// Boutons de chaque barre (étiquette de sa fenêtre -> boutons).
+static BUTTONS: Mutex<Option<HashMap<String, Vec<Button>>>> = Mutex::new(None);
 /// Fenêtre -> clé de son app (celle de son bouton).
 static WINDOWS: Mutex<Option<HashMap<isize, String>>> = Mutex::new(None);
 static HOOK: AtomicIsize = AtomicIsize::new(0);
 static SHELLHOOK: AtomicU32 = AtomicU32::new(0);
 
-pub fn set_buttons(buttons: Vec<Button>) {
-    *BUTTONS.lock().unwrap() = buttons;
+pub fn set_buttons(label: &str, buttons: Vec<Button>) {
+    BUTTONS.lock().unwrap().get_or_insert_with(HashMap::new).insert(label.to_string(), buttons);
 }
 
 pub fn set_windows(windows: HashMap<isize, String>) {
     *WINDOWS.lock().unwrap() = Some(windows);
 }
 
-/// Rectangle écran du bouton de la fenêtre `h`. None pour une fenêtre sans bouton, ou quand la barre est
-/// en bas ou cachée par un plein écran : la réponse d'Explorer convient alors.
+/// Rectangle écran du bouton de la fenêtre `h` : dans la barre de son écran, sinon dans la barre
+/// principale. None pour une fenêtre sans bouton, ou quand ces barres sont cachées : la réponse
+/// d'Explorer convient alors.
 fn target(h: isize) -> Option<RECT> {
-    if appbar::bar_hidden() {
-        return None;
-    }
     let key = WINDOWS.lock().unwrap().as_ref()?.get(&h)?.clone();
-    let buttons = BUTTONS.lock().unwrap();
-    let b = buttons.iter().find(|b| b.key == key)?;
-    Some(appbar::to_screen(b.x, b.y, b.w, b.h))
+    let here = appbar::label_on(&appbar::monitor_key(HWND(h as *mut _)));
+    let labels = here.into_iter().chain(std::iter::once(appbar::MAIN.to_string()));
+    for label in labels {
+        let button = {
+            let guard = BUTTONS.lock().unwrap();
+            guard.as_ref().and_then(|all| all.get(&label)).and_then(|list| list.iter().find(|b| b.key == key).cloned())
+        };
+        if let Some(b) = button {
+            if let Some(rc) = appbar::to_screen(&label, b.x, b.y, b.w, b.h) {
+                return Some(rc);
+            }
+        }
+    }
+    None
 }
 
 pub fn start() {

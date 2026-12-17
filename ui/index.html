@@ -24,42 +24,33 @@
       <div class="zone right">
         <button id="tray-btn" class="icon-btn chev" aria-label="Icônes cachées" title="Icônes cachées">
           <svg viewBox="0 0 20 20" aria-hidden="true" class="stroke"><path d="m6 11.5 4-4 4 4"/></svg>        </button>
-        <button id="clip-btn" class="icon-btn util" aria-label="Presse-papiers" aria-haspopup="dialog" title="Presse-papiers : tout ce que tu as copié">
-          <svg viewBox="0 0 20 20" aria-hidden="true" class="stroke"><rect x="4.5" y="4" width="11" height="13.5" rx="2"/><path d="M7.5 4v-.8c0-.6.4-1 1-1h3c.6 0 1 .4 1 1V4M7.5 9h5M7.5 12h3.5"/></svg>
-        </button>
-        <button id="snip-btn" class="icon-btn util" aria-label="Capture d'écran" title="Capture d'écran (Win + Maj + S)">
-          <svg viewBox="0 0 20 20" aria-hidden="true" class="stroke"><path d="M3 7V4.5C3 3.7 3.7 3 4.5 3H7M13 3h2.5c.8 0 1.5.7 1.5 1.5V7M17 13v2.5c0 .8-.7 1.5-1.5 1.5H13M7 17H4.5C3.7 17 3 16.3 3 15.5V13"/><circle cx="10" cy="10" r="2.6"/></svg>
-        </button>
-        <div id="claude" class="widget claude" role="button" tabindex="0">
-          <svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle class="track" cx="18" cy="18" r="14"/><circle id="claude-ring" class="value" cx="18" cy="18" r="14"/></svg>
-          <div class="stack">
-            <span class="t1"><span id="claude-5h">–</span><span id="claude-delta" class="delta" hidden></span></span>
-            <span class="t2"><span id="claude-7d">7 j –</span><span id="claude-7d-delta" class="delta week" hidden></span></span>
+        <!-- Éléments rangeables : dans la barre (ordre de la config), dans les icônes cachées, ou masqués.
+             Ils se déplacent à la souris (app.js, « barre modulable »). -->
+        <div id="slots" class="slots">
+          <button id="clip-btn" class="icon-btn util slot" data-slot="clip" aria-label="Presse-papiers" aria-haspopup="dialog" title="Presse-papiers : tout ce que tu as copié (Win + V)">
+            <svg viewBox="0 0 20 20" aria-hidden="true" class="stroke"><rect x="4.5" y="4" width="11" height="13.5" rx="2"/><path d="M7.5 4v-.8c0-.6.4-1 1-1h3c.6 0 1 .4 1 1V4M7.5 9h5M7.5 12h3.5"/></svg>
+          </button>
+          <button id="snip-btn" class="icon-btn util slot" data-slot="snip" aria-label="Capture d'écran" title="Capture d'écran (Win + Maj + S)">
+            <svg viewBox="0 0 20 20" aria-hidden="true" class="stroke"><path d="M3 7V4.5C3 3.7 3.7 3 4.5 3H7M13 3h2.5c.8 0 1.5.7 1.5 1.5V7M17 13v2.5c0 .8-.7 1.5-1.5 1.5H13M7 17H4.5C3.7 17 3 16.3 3 15.5V13"/><circle cx="10" cy="10" r="2.6"/></svg>
+          </button>
+          <div id="weather" class="widget weather slot" data-slot="weather" role="button" tabindex="0" hidden>
+            <span id="w-icon" class="wi"></span>
+            <div class="stack"><span id="w-temp" class="t1"></span><span id="w-label" class="t2"></span></div>
+          </div>
+          <div id="lang" class="widget lang slot" data-slot="lang" role="button" tabindex="0" title="Disposition du clavier" hidden>
+            <span id="lang-code"></span>
           </div>
         </div>
-        <div id="weather" class="widget weather" role="button" tabindex="0" hidden>
-          <span id="w-icon" class="wi"></span>
-          <div class="stack"><span id="w-temp" class="t1"></span><span id="w-label" class="t2"></span></div>
-        </div>
-        <div id="sys" class="widget sys" role="button" tabindex="0">
-          <div class="cell"><span class="lbl">CPU</span><span id="cpu" class="val">–</span><i class="meter"><b id="cpu-m"></b></i></div>
-          <div class="cell"><span class="lbl">RAM</span><span id="ram" class="val">–</span><i class="meter"><b id="ram-m"></b></i></div>
-          <div class="cell" id="gpu-cell"><span class="lbl">GPU</span><span id="gpu" class="val">–</span><i class="meter"><b id="gpu-m"></b></i></div>
-          <div class="cell net"><span id="down" class="val sm">↓ –</span><span id="up" class="val sm">↑ –</span></div>
-        </div>
-        <div id="lang" class="widget lang" role="button" tabindex="0" title="Disposition du clavier" hidden>
-          <span id="lang-code"></span>
-        </div>
         <div id="status" class="status">
-          <button id="net-btn" class="widget si-btn" aria-label="Réseau et paramètres rapides" aria-haspopup="dialog" title="Réseau et paramètres rapides">
+          <button id="net-btn" class="widget si-btn" aria-label="Réseau, système et paramètres rapides" aria-haspopup="dialog" title="Réseau, système et paramètres rapides (Win + A)">
             <span id="net-icon" class="si"></span>
-            <span id="bat" class="bat" hidden></span>
+            <span id="bat" class="bat" hidden><span id="bat-ico" class="bat-ico"></span><span id="bat-pct"></span></span>
           </button>
           <button id="vol-btn" class="widget si-btn" title="Son — molette : volume">
             <span id="vol-icon" class="si"></span>
           </button>
         </div>
-        <div id="clock" class="widget clock" role="button" tabindex="0" title="Agenda, météo et réglages">
+        <div id="clock" class="widget clock" role="button" tabindex="0" title="Agenda, météo, Claude et réglages (Win + N)">
           <span id="time" class="t1">--:--</span><span id="date" class="t2"></span>
         </div>
         <button id="peek" class="peek" aria-label="Afficher le bureau" title="Afficher le bureau"></button>
@@ -71,6 +62,27 @@
         <span id="i-art" class="i-art"><span class="i-note" aria-hidden="true">♪</span></span>
         <span id="i-line" class="i-text"><b id="i-title"></b><span id="i-artist"></span></span>
         <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span id="i-chips" class="i-chips"></span>
+      </div>
+      <!-- Activité en continu sans musique : minuteur, micro ou caméra en cours d'utilisation. -->
+      <div id="iv-live" class="v v-live">
+        <span id="l-icon" class="l-icon"></span>
+        <span class="l-text"><b id="l-main"></b><span id="l-sub"></span></span>
+        <span id="l-chips" class="i-chips"></span>
+        <span id="l-ctl" class="l-ctl"></span>
+      </div>
+      <!-- Notification d'une application (notifs.rs), ou alerte de maxbar (minuteur terminé…). -->
+      <div id="iv-alert" class="v v-alert" role="status" aria-live="polite">
+        <span id="a-pic" class="a-pic"></span>
+        <div class="a-body">
+          <div class="a-head"><span id="a-app"></span><span id="a-time"></span><span id="a-more"></span></div>
+          <b id="a-title"></b>
+          <span id="a-text"></span>
+          <div id="a-actions" class="a-actions"></div>
+        </div>
+        <button id="a-close" class="a-close" aria-label="Retirer la notification" title="Retirer">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
+        </button>
       </div>
       <div id="iv-full" class="v v-full">
         <div class="i-row">
@@ -91,6 +103,16 @@
           <button class="icon-btn play" data-media="toggle" aria-label="Lecture / pause"><svg viewBox="0 0 20 20"><path class="i-play" d="M6.5 4.3v11.4L16 10z"/><path class="i-pause" d="M6 4.5h2.8v11H6zM11.2 4.5H14v11h-2.8z"/></svg></button>
           <button class="icon-btn" data-media="next" aria-label="Suivant"><svg viewBox="0 0 20 20"><path d="M15 4.5v11M4.5 4.8 12.4 10l-7.9 5.2z"/></svg></button>
         </div>
+      </div>
+      <div id="iv-call" class="v v-call" role="alertdialog" aria-label="Appel Teams entrant">
+        <span id="c-avatar" class="c-avatar"><span id="c-initials"></span></span>
+        <span class="c-text"><b id="c-name"></b><span id="c-sub">Appel Teams</span></span>
+        <button id="c-decline" class="c-btn decline" aria-label="Refuser l'appel" title="Refuser">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.3 13.9c4.6-4.3 12.8-4.3 17.4 0 .6.6.6 1.5 0 2.1l-1.6 1.5c-.5.5-1.3.5-1.8.1l-2-1.6c-.4-.3-.6-.8-.5-1.3l.3-1.6a10.6 10.6 0 0 0-6.2 0l.3 1.6c.1.5-.1 1-.5 1.3l-2 1.6c-.5.4-1.3.4-1.8-.1L3.3 16c-.6-.6-.6-1.5 0-2.1z"/></svg>
+        </button>
+        <button id="c-accept" class="c-btn accept" aria-label="Décrocher" title="Décrocher">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.6 3.4c.5-.4 1.2-.4 1.6 0l2.3 2.6c.4.4.4 1 .1 1.5l-1.2 1.8c1 2.2 2.8 4 5 5l1.8-1.2c.5-.3 1.1-.3 1.5.1l2.6 2.3c.5.4.5 1.1.1 1.6l-1.6 1.9c-.6.7-1.6 1-2.5.7C10.7 18.4 5.6 13.3 4.3 7.7c-.2-.9 0-1.9.7-2.5z"/></svg>
+        </button>
       </div>
       <div id="iv-toast" class="v v-toast">
         <span id="t-icon" class="t-icon"></span>

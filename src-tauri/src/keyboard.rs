@@ -53,7 +53,7 @@ pub fn start(app: AppHandle) {
 /// Fenêtre dont on suit la disposition : celle au premier plan, ou la dernière active si c'est la barre.
 fn target() -> HWND {
     let fg = unsafe { GetForegroundWindow() };
-    if fg.is_invalid() || fg == appbar::hwnd() {
+    if fg.is_invalid() || appbar::is_bar(fg) {
         tasks::active_window()
     } else {
         fg

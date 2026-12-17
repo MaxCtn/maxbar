@@ -3,13 +3,22 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
-const TOPICS = ['config', 'geometry', 'pins', 'tasks', 'apps', 'media', 'art', 'stats', 'claude', 'weather', 'volume', 'keyboard', 'tray', 'clipboard'];
-const EMPTY = { pins: [], tasks: { windows: [], active: 0 }, apps: {}, tray: [], clipboard: { items: [] } };
+const TOPICS = ['config', 'geometry', 'pins', 'tasks', 'apps', 'media', 'art', 'stats', 'claude', 'weather', 'volume', 'keyboard', 'tray', 'clipboard', 'call', 'notifications', 'privacy', 'timer'];
+const EMPTY = {
+  pins: [], tasks: { windows: [], active: 0 }, apps: {}, tray: [], clipboard: { items: [] },
+  notifications: { items: [], apps: {} }, privacy: { mic: [], cam: [] },
+};
 const S = {
   config: null, geometry: null, pins: [], tasks: EMPTY.tasks, apps: {}, media: null, art: null,
-  stats: null, claude: null, weather: null, volume: null, keyboard: null, tray: [], clipboard: EMPTY.clipboard,
+  stats: null, claude: null, weather: null, volume: null, keyboard: null, tray: [], clipboard: EMPTY.clipboard, call: null,
+  notifications: EMPTY.notifications, privacy: EMPTY.privacy, timer: null,
 };
 const $ = (id) => document.getElementById(id);
+/** Étiquette de cette fenêtre : `bar` sur l'écran principal, `bar-1`, `bar-2`… sur les autres écrans. */
+const LABEL = (() => {
+  try { return window.__TAURI__.window.getCurrentWindow().label; } catch { /* API absente */ }
+  return window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label || 'bar';
+})();
 const root = $('root');
 const HISTORY = 90; // 3 min d'historique à 2 s
 const hist = { cpu: [], ram: [], gpu: [] };
@@ -114,7 +123,33 @@ const I = {
   pulse: '<svg viewBox="0 0 20 20"><path d="M2.5 10.5h3.2l2-5 3.6 9 2-4h4.2"/></svg>',
   claude: '<svg viewBox="0 0 20 20"><path d="M10 3v14M3 10h14M5 5l10 10M15 5 5 15"/></svg>',
   snip: '<svg viewBox="0 0 20 20" class="stroke"><path d="M3 7V4.5C3 3.7 3.7 3 4.5 3H7M13 3h2.5c.8 0 1.5.7 1.5 1.5V7M17 13v2.5c0 .8-.7 1.5-1.5 1.5H13M7 17H4.5C3.7 17 3 16.3 3 15.5V13"/><circle cx="10" cy="10" r="2.6"/></svg>',
+  clip: '<svg viewBox="0 0 20 20" class="stroke"><rect x="4.5" y="4" width="11" height="13.5" rx="2"/><path d="M7.5 4v-.8c0-.6.4-1 1-1h3c.6 0 1 .4 1 1V4M7.5 9h5M7.5 12h3.5"/></svg>',
+  globe: '<svg viewBox="0 0 20 20" class="stroke"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2 2.2 2.8 4.5 2.8 7s-.8 4.8-2.8 7c-2-2.2-2.8-4.5-2.8-7S8 5.2 10 3z"/></svg>',
+  pin: '<svg viewBox="0 0 20 20" class="stroke"><path d="M10 17.4s5.4-4.9 5.4-9.2a5.4 5.4 0 0 0-10.8 0c0 4.3 5.4 9.2 5.4 9.2z"/><circle cx="10" cy="8.2" r="1.9"/></svg>',
+  timer: '<svg viewBox="0 0 20 20"><circle cx="10" cy="11" r="6.2"/><path d="M10 7.6V11l2.2 1.6M7.8 2.6h4.4"/></svg>',
+  mic: '<svg viewBox="0 0 20 20"><rect x="7.4" y="2.6" width="5.2" height="9.4" rx="2.6"/><path d="M4.6 9.6a5.4 5.4 0 0 0 10.8 0M10 15v2.4"/></svg>',
+  cam: '<svg viewBox="0 0 20 20"><rect x="2.6" y="5.4" width="10.6" height="9.2" rx="2"/><path d="m13.2 8.6 4.2-2.4v7.6l-4.2-2.4"/></svg>',
+  caps: '<svg viewBox="0 0 20 20"><path d="M10 3.2 3.6 10h3.6v3.2h5.6V10h3.6z"/><path d="M7.2 16.4h5.6"/></svg>',
+  moon: '<svg viewBox="0 0 20 20"><path d="M15.8 12.6A6.6 6.6 0 0 1 7.4 4.2a6.6 6.6 0 1 0 8.4 8.4z"/></svg>',
+  keyboard: '<svg viewBox="0 0 20 20"><rect x="2.4" y="5" width="15.2" height="10" rx="2"/><path d="M5.6 8.2h.01M8.6 8.2h.01M11.4 8.2h.01M14.4 8.2h.01M6.8 11.8h6.4"/></svg>',
+  pause: '<svg viewBox="0 0 20 20"><path d="M6.6 4.8v10.4M13.4 4.8v10.4"/></svg>',
+  play: '<svg viewBox="0 0 20 20"><path d="M6.6 4.6v10.8L15.4 10z"/></svg>',
+  stop: '<svg viewBox="0 0 20 20"><rect x="5.4" y="5.4" width="9.2" height="9.2" rx="1.6"/></svg>',
+  close: '<svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>',
 };
+
+/** Niveau de batterie : vert, orange sous 50 %, rouge sous 20 %. Branchée : vert, avec l'éclair dessiné. */
+function batteryLevel(b) {
+  if (b.charging) return 'ok';
+  return b.percent <= 20 ? 'low' : b.percent <= 50 ? 'mid' : 'ok';
+}
+function batterySvg(b) {
+  const p = clamp(b.percent, 0, 100) / 100;
+  const w = Math.max(p > 0 ? 1.6 : 0, 15.2 * p).toFixed(1);
+  const bolt = b.charging ? '<path class="bolt" d="M11.7 2.2 7.6 7.6h3.1l-1.4 4.2 4.3-5.6h-3.1z"/>' : '';
+  return `<svg viewBox="0 0 24 14" aria-hidden="true"><rect class="shell" x="0.75" y="0.75" width="19.5" height="12.5" rx="3.2"/><rect class="tip" x="21.4" y="4.4" width="2" height="5.2" rx="1"/>${
+    w > 0 ? `<rect class="fill" x="2.9" y="2.9" width="${w}" height="8.2" rx="1.6"/>` : ''}${bolt}</svg>`;
+}
 
 /** Codes météo WMO -> libellé et famille d'icône. */
 const WMO = {
@@ -160,7 +195,9 @@ function weatherSvg(code, day = true) {
 
 // =================================================================== géométrie
 function geom() {
-  return S.geometry || { bar_top: 0, bar_height: S.config?.height || 42, bottom: S.config?.edge === 'bottom' };
+  // Une entrée par barre : sa place dans la fenêtre et l'écran qu'elle couvre.
+  return S.geometry?.[LABEL]
+    || { bar_top: 0, bar_height: S.config?.height || 42, bottom: S.config?.edge === 'bottom', mon: '', main: LABEL === 'bar' };
 }
 
 function applyGeometry() {
@@ -197,7 +234,10 @@ let dockReady = false;
 
 function dockModel() {
   const groups = new Map();
+  // Barre principale : toutes les fenêtres. Autres écrans : les épingles et les fenêtres de cet écran.
+  const g = geom();
   for (const w of S.tasks.windows) {
+    if (!g.main && g.mon && w.mon !== g.mon) continue;
     if (!groups.has(w.key)) groups.set(w.key, []);
     groups.get(w.key).push(w);
   }
@@ -309,17 +349,61 @@ function onAppClick(item, el) {
   invoke('activate', { hwnd: (i < 0 ? wins[0] : wins[(i + 1) % wins.length]).hwnd });
 }
 
+// =============================================================== écrans étroits
+// La barre se resserre par paliers plutôt que de passer sous l'îlot ou de couper l'horloge : d'abord les
+// détails (débits réseau, lieu de la météo, GPU…), jamais l'heure ni le quota. Les icônes du dock
+// rapetissent avant d'être coupées.
+const FIT = ['fit-place', 'fit-tray', 'fit-util', 'fit-date', 'fit-weather', 'fit-lang'];
+const DOCK_FIT = ['dock-s', 'dock-xs'];
+let fitFrame = 0;
+const islandMax = () => Math.min(420, Math.round(innerWidth * 0.22));
+function scheduleFit() {
+  if (!fitFrame) fitFrame = requestAnimationFrame(() => { fitFrame = 0; fitBar(); });
+}
+function fitBar() {
+  // Place réservée au centre : l'îlot replié (pas déployé, qui passe par-dessus le temps de l'écoute).
+  // Les alertes et les appels passent par-dessus le temps de leur affichage : rien de réservé pour eux.
+  const persistent = mediaVisible() || liveVisible();
+  const slot = persistent ? island.slot || 150 : island.mode === 'toast' ? island.toastW || 280 : 0;
+  const side = Math.max(160, Math.floor(innerWidth / 2 - (slot ? slot / 2 + 12 : 8)));
+  document.documentElement.style.setProperty('--side-max', `${side}px`);
+  const fits = (el) => el.scrollWidth <= el.clientWidth + 1;
+  const right = document.querySelector('.zone.right');
+  root.classList.remove(...FIT);
+  for (const c of FIT) {
+    if (fits(right)) break;
+    root.classList.add(c);
+  }
+  const dock = $('dock');
+  root.classList.remove(...DOCK_FIT);
+  for (const c of DOCK_FIT) {
+    if (fits(dock)) break;
+    root.classList.add(c);
+  }
+}
+
 // ======================================================================== îlot
-const island = { mode: 'hidden', expanded: false, peek: false, peekTimer: 0, toast: null, toastTimer: 0, shapeTimer: 0 };
+const island = {
+  mode: 'hidden', expanded: false, peek: false, peekTimer: 0, toast: null, toastTimer: 0, toastW: 280, shapeTimer: 0,
+  callAcked: 0, callBusy: false, timerDone: 0, liveTimer: 0,
+};
+/** Notifications : dernière vue (`seen`, pour ne pas ressortir les anciennes), non lues, file de l'îlot. */
+const notes = { seen: -1, unread: 0, queue: [], cur: null, timer: 0, hover: false, local: 0, shown: new Map() };
 let lastTrack = null;
 let lastRatio = 0;
 
 const mediaVisible = () => !!(S.media && (S.media.title || S.media.artist)) && S.config?.show_music !== false;
 
+/** Un appel ne sonne que sur la barre de l'écran principal (une seule paire de boutons). */
+const callHere = () => S.call && LABEL === 'bar';
+// Priorités : appel, indicateur rapide (volume, Verr. Maj…), notification, musique, activité en continu.
 function islandMode() {
+  if (callHere()) return 'call';
   if (island.toast) return 'toast';
-  if (!mediaVisible()) return 'hidden';
-  return island.expanded ? 'full' : 'compact';
+  if (notes.cur) return 'alert';
+  if (mediaVisible()) return island.expanded ? 'full' : 'compact';
+  if (liveVisible()) return 'live';
+  return 'hidden';
 }
 
 function layoutIsland() {
@@ -331,21 +415,32 @@ function layoutIsland() {
   let w = 150;
   let hh = ch;
   if (mode === 'full') { w = 392; hh = $('iv-full').offsetHeight; }
-  else if (mode === 'toast') w = 280;
-  else if (mode === 'compact') w = clamp($('iv-compact').offsetWidth, 140, 420);
+  else if (mode === 'call') { w = 380; hh = 60; }
+  else if (mode === 'alert') { w = el.classList.contains('discreet') ? 330 : 384; hh = Math.max(ch, $('iv-alert').offsetHeight); }
+  else if (mode === 'toast') w = island.toastW;
+  else if (mode === 'compact') w = clamp($('iv-compact').offsetWidth, 140, islandMax());
+  else if (mode === 'live') w = clamp($('iv-live').offsetWidth, 120, 380);
+  if (mode === 'compact' || mode === 'live') island.slot = w;
   const left = Math.round((innerWidth - w) / 2);
   const top = g.bottom ? g.bar_top + g.bar_height - 5 - hh : g.bar_top + 5;
+  if (island.mode !== mode) scheduleFit();
   island.mode = mode;
   el.dataset.mode = mode;
   el.style.width = `${w}px`;
   el.style.height = `${hh}px`;
   el.style.left = `${left}px`;
   el.style.top = `${top}px`;
-  el.style.borderRadius = `${mode === 'full' ? 30 : hh / 2}px`;
+  el.style.borderRadius = `${mode === 'full' ? 30 : mode === 'alert' && hh > ch + 8 ? 24 : hh / 2}px`;
   clearTimeout(island.shapeTimer);
-  if (mode === 'full') {
-    setShape('island', { x: left - SHADOW, y: top - SHADOW, w: w + SHADOW * 2, h: hh + SHADOW * 2 + 12, r: 0 });
-    tickMedia();
+  if (mode === 'full' || mode === 'call' || mode === 'alert') {
+    const grow = setShape('island', { x: left - SHADOW, y: top - SHADOW, w: w + SHADOW * 2, h: hh + SHADOW * 2 + 12, r: 0 });
+    if (mode === 'full') tickMedia();
+    // Teams ne range sa propre fenêtre qu'une fois l'appel réellement affiché ici.
+    if (mode === 'call' && S.call && island.callAcked !== S.call.id) {
+      const id = S.call.id;
+      island.callAcked = id;
+      grow.then(() => requestAnimationFrame(() => invoke('call_shown', { id }).catch(() => {})));
+    }
   } else {
     island.shapeTimer = setTimeout(() => setShape('island', null), 560);
   }
@@ -386,17 +481,414 @@ function showToast(t, ms = 1500) {
   island.toast = t;
   el.classList.toggle('toast-claude', t.kind === 'claude');
   el.classList.toggle('crit', !!t.crit);
+  // Sans valeur : simple pastille (Verr. Maj, réseau…), à la largeur du texte.
+  el.classList.toggle('toast-plain', t.value == null);
   setIcon($('t-icon'), t.icon);
   setText('t-label', t.label);
   $('t-bar').style.transform = `scaleX(${clamp((t.value || 0) / 100, 0, 1)})`;
   setText('t-val', t.text || '');
+  island.toastW = t.value == null ? clamp($('iv-toast').offsetWidth, 150, 340) : 280;
   layoutIsland();
   clearTimeout(island.toastTimer);
   island.toastTimer = setTimeout(() => {
     island.toast = null;
-    el.classList.remove('toast-claude', 'crit');
+    el.classList.remove('toast-claude', 'crit', 'toast-plain');
     layoutIsland();
   }, ms);
+}
+
+// ===================================================== îlot : notifications
+// Toutes les notifications des applications (notifs.rs) passent par l'îlot de la barre principale : photo
+// ou icône, application, titre, texte. Clic : ouvre ; croix : retire. Pendant une réunion (micro actif),
+// elles se font discrètes (titre seul, moins longtemps) ; « Ne pas déranger » les garde pour le volet.
+const alertsHere = () => LABEL === 'bar';
+const inMeeting = () => (S.privacy?.mic || []).length > 0;
+
+function ago(ms) {
+  const d = (Date.now() - ms) / 1000;
+  if (d < 50) return "à l'instant";
+  if (d < 3600) return `il y a ${Math.max(1, Math.round(d / 60))} min`;
+  const t = new Date(ms);
+  const hm = t.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const today = new Date();
+  if (t.toDateString() === today.toDateString()) return hm;
+  const y = new Date(today);
+  y.setDate(today.getDate() - 1);
+  return t.toDateString() === y.toDateString() ? `hier ${hm}` : t.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+}
+
+function onNotifications() {
+  const items = S.notifications?.items || [];
+  const max = items.reduce((m, i) => Math.max(m, i.id), 0);
+  // Premier passage : ce qui attend déjà dans Windows ne surgit pas.
+  if (notes.seen < 0) {
+    notes.seen = max;
+    renderNotifBadge();
+    return;
+  }
+  const ids = new Set(items.map((i) => i.id));
+  // Retirées ailleurs (centre de notifications, volet, autre barre) : elles quittent la file.
+  notes.queue = notes.queue.filter((a) => a.local || ids.has(a.id));
+  if (notes.cur && !notes.cur.local && !ids.has(notes.cur.id)) endAlert();
+  const fresh = items.filter((i) => i.id > notes.seen).sort((a, b) => a.id - b.id);
+  notes.seen = Math.max(notes.seen, max);
+  if (fresh.length) {
+    notes.unread += fresh.length;
+    // Une appli qui répète la même notification (Dolby, mises à jour...) ne surgit qu'une fois par quart d'heure.
+    const now = Date.now();
+    const loud = fresh.filter((i) => {
+      const k = noteKey(i);
+      const last = notes.shown.get(k);
+      notes.shown.set(k, now);
+      return !last || now - last > 15 * 60_000;
+    });
+    if (loud.length && !S.config?.quiet && S.config?.island_notifications !== false && alertsHere()) {
+      notes.queue.push(...loud);
+      nextAlert();
+    }
+  }
+  renderNotifBadge();
+}
+
+/** Alerte de maxbar elle-même (minuteur terminé…), même présentation qu'une notification. */
+function localAlert(a) {
+  if (!alertsHere()) return;
+  notes.queue.push({ ...a, local: true, id: `l${++notes.local}` });
+  nextAlert();
+}
+
+function nextAlert() {
+  if (notes.cur || !notes.queue.length) return renderAlertCount();
+  notes.cur = notes.queue.shift();
+  renderAlert();
+  layoutIsland();
+  armAlert();
+}
+
+function armAlert() {
+  clearTimeout(notes.timer);
+  const a = notes.cur;
+  if (!a || a.sticky || notes.hover) return;
+  const ms = $('island').classList.contains('discreet') ? 3500 : a.body ? 7000 : 5000;
+  notes.timer = setTimeout(endAlert, ms);
+}
+
+function endAlert() {
+  clearTimeout(notes.timer);
+  notes.cur = null;
+  notes.hover = false;
+  // Petit temps entre deux : l'îlot se replie puis repart, on voit qu'il s'agit d'une autre.
+  if (notes.queue.length) setTimeout(nextAlert, 260);
+  layoutIsland();
+}
+
+function alertApp(a) {
+  if (a.local) return { name: a.app || 'maxbar', icon: null };
+  return S.notifications?.apps?.[a.app] || { name: a.attribution || '' };
+}
+
+function renderAlert() {
+  const a = notes.cur;
+  if (!a) return;
+  const app = alertApp(a);
+  const discreet = inMeeting() && !a.local;
+  $('island').classList.toggle('discreet', discreet);
+  const pic = $('a-pic');
+  const kids = [];
+  const photo = a.image || a.thumb;
+  if (photo) kids.push(h('img', { class: 'a-img', src: photo, alt: '', draggable: 'false' }));
+  else if (app.icon) kids.push(h('img', { class: 'a-img', src: app.icon, alt: '', draggable: 'false' }));
+  else kids.push(icon(a.icon || I.bell));
+  if (photo && app.icon) kids.push(h('img', { class: 'a-badge', src: app.icon, alt: '', draggable: 'false' }));
+  pic.className = `a-pic${photo ? ' photo' : app.icon ? ' app' : ' glyph'}`;
+  pic.style.setProperty('--hue', String(hue(app.name || a.title || '?')));
+  pic.replaceChildren(...kids);
+  setText('a-app', app.name || '');
+  setText('a-time', a.local ? '' : ago(a.time));
+  setText('a-title', a.title || app.name || 'Notification');
+  setText('a-text', discreet ? '' : a.body || '');
+  const buttons = a.local
+    ? (a.buttons || []).map((b) => h('button', { class: 'a-btn', onclick: (e) => { e.stopPropagation(); b.run(); endAlert(); } }, b.label))
+    : (a.actions || []).map((label, index) => h('button', {
+      class: 'a-btn', onclick: (e) => { e.stopPropagation(); invoke('notif_action', { id: a.id, index }); endAlert(); },
+    }, label));
+  $('a-actions').replaceChildren(...(discreet ? [] : buttons));
+  $('a-actions').hidden = discreet || !buttons.length;
+  renderAlertCount();
+}
+
+function renderAlertCount() {
+  setText('a-more', notes.queue.length ? `+${notes.queue.length}` : '');
+}
+
+function openAlert() {
+  const a = notes.cur;
+  if (!a) return;
+  if (a.local) a.open?.();
+  else invoke('notif_open', { id: a.id });
+  notes.unread = Math.max(0, notes.unread - 1);
+  renderNotifBadge();
+  endAlert();
+}
+
+function closeAlert() {
+  const a = notes.cur;
+  if (!a) return;
+  if (!a.local) invoke('notif_dismiss', { ids: [a.id] });
+  notes.unread = Math.max(0, notes.unread - 1);
+  renderNotifBadge();
+  endAlert();
+}
+
+/** Pastille sur l'horloge : notifications arrivées depuis la dernière ouverture du volet. */
+function renderNotifBadge() {
+  let b = $('n-badge');
+  if (!b) {
+    b = h('span', { id: 'n-badge', class: 'n-badge', 'aria-hidden': 'true' });
+    $('clock').append(b);
+  }
+  const n = Math.min(notes.unread, (S.notifications?.items || []).length);
+  b.hidden = n <= 0;
+  setText(b, n > 9 ? '9+' : String(n));
+  b.classList.toggle('quiet', !!S.config?.quiet);
+  $('clock').title = n > 0
+    ? `${n} notification${n > 1 ? 's' : ''} · agenda, météo et réglages (Win + N)`
+    : 'Notifications, agenda, météo, Claude et réglages (Win + N)';
+}
+
+// Volet de l'horloge : les notifications encore dans Windows, plus récentes d'abord.
+const noteKey = (i) => `${i.app}\u0001${i.title}\u0001${i.body}`;
+
+/** Notifications identiques (même appli, même texte) réunies : la plus récente, avec toutes les ids. */
+function groupNotes(items) {
+  const groups = new Map();
+  for (const it of items) {
+    const k = noteKey(it);
+    const g = groups.get(k);
+    if (g) g.ids.push(it.id);
+    else groups.set(k, { ...it, ids: [it.id] });
+  }
+  return [...groups.values()];
+}
+
+function notifCard() {
+  const items = S.notifications?.items || [];
+  const apps = S.notifications?.apps || {};
+  const quiet = !!S.config?.quiet;
+  const viaIsland = S.config?.island_notifications !== false;
+  const head = h('div', { class: 'p-head' },
+    h('span', { class: 'p-title' }, 'Notifications'),
+    h('span', { class: 'n-tools' },
+      h('button', {
+        class: `n-quiet${quiet ? ' on' : ''}`, 'aria-pressed': String(quiet),
+        title: quiet ? 'Ne pas déranger est activé : rien ne surgit, tout attend ici' : 'Ne pas déranger : les notifications arrivent ici sans s’afficher',
+        onclick: () => invoke('notif_settings', { quiet: !quiet }),
+      }, icon(I.moon), 'Ne pas déranger'),
+      items.length > 0 && h('button', {
+        class: 'p-sub link', onclick: () => invoke('notif_dismiss', { ids: items.map((i) => i.id) }),
+      }, 'Tout effacer')));
+  const foot = h('button', {
+    class: 'p-sub link n-mode',
+    title: viaIsland ? 'Les bannières de Windows sont coupées tant que maxbar tourne' : 'Les notifications passeront par l’îlot',
+    onclick: () => invoke('notif_settings', { island: !viaIsland }),
+  }, viaIsland ? 'Les notifications passent par l’îlot · revenir aux bannières de Windows' : 'Bannières de Windows · tout faire passer par l’îlot');
+  if (!items.length) {
+    return [head, h('div', { class: 'p-empty' }, quiet ? 'Ne pas déranger : les notifications arriveront ici sans s’afficher.' : 'Aucune notification.'), foot];
+  }
+  const row = (it) => {
+    const app = apps[it.app] || { name: it.attribution };
+    return h('div', {
+      class: 'n-item', role: 'button', tabindex: '0', title: 'Ouvrir',
+      onclick: () => invoke('notif_open', { id: it.id }),
+      onkeydown: (e) => { if (e.key === 'Enter') invoke('notif_open', { id: it.id }); },
+    },
+    h('span', { class: `n-pic${it.image ? ' photo' : ''}` },
+      it.image ? h('img', { src: it.image, alt: '' }) : app.icon ? h('img', { src: app.icon, alt: '' }) : icon(I.bell),
+      it.image && app.icon && h('img', { class: 'n-badge-app', src: app.icon, alt: '' })),
+    h('div', { class: 'n-body' },
+      h('div', { class: 'n-head' },
+        h('span', null, app.name || '', it.ids.length > 1 && h('em', { class: 'n-count' }, ` ×${it.ids.length}`)),
+        h('span', null, ago(it.time))),
+      h('b', null, it.title),
+      it.body && h('span', { class: 'n-text' }, it.body)),
+    h('button', {
+      class: 'n-del', 'aria-label': 'Retirer', title: 'Retirer',
+      onclick: (e) => { e.stopPropagation(); invoke('notif_dismiss', { ids: it.ids }); },
+    }, icon(I.close)));
+  };
+  return [head, h('div', { class: 'n-list' }, groupNotes(items).slice(0, 15).map(row)), foot];
+}
+
+// ===================================================== îlot : activités en continu
+// Minuteur (partagé par tous les écrans) et micro ou caméra en cours d'utilisation (réunion) : pastille
+// au centre quand rien ne joue, petites puces à côté de la musique sinon.
+function timerLeft(t) {
+  if (!t) return 0;
+  return t.ends_at ? Math.max(0, t.ends_at - Date.now()) : Math.max(0, t.left || 0);
+}
+function clockText(ms) {
+  const s = Math.ceil(ms / 1000);
+  const hh = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = String(s % 60).padStart(2, '0');
+  return hh ? `${hh}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+}
+const liveTimer = () => (S.timer && (S.timer.ends_at || S.timer.left) ? S.timer : null);
+const liveVisible = () => !!(liveTimer() || (S.privacy?.mic || []).length || (S.privacy?.cam || []).length);
+
+function ringSvg(frac) {
+  const c = 2 * Math.PI * 7;
+  return `<svg viewBox="0 0 20 20" class="ring-t"><circle cx="10" cy="10" r="7" class="bg"/><circle cx="10" cy="10" r="7" class="fg" stroke-dasharray="${(c * clamp(frac, 0, 1)).toFixed(2)} ${c.toFixed(2)}"/></svg>`;
+}
+
+function chip(cls, markup, text, title) {
+  return h('span', { class: `chip ${cls}`, title }, icon(markup), text && h('b', null, text));
+}
+
+function renderLive() {
+  const t = liveTimer();
+  const mic = S.privacy?.mic || [];
+  const cam = S.privacy?.cam || [];
+  const rec = cam.length ? cam : mic;
+  const since = rec.length ? Math.min(...rec.map((r) => r.since)) : 0;
+  const recText = rec.length ? clockText(Math.max(0, Date.now() - since)) : '';
+  const recApps = [...new Set([...cam, ...mic].map((r) => r.app))].join(', ');
+  const recTitle = `${cam.length ? 'Caméra' : 'Micro'} utilisé par ${recApps} depuis ${recText}`;
+  const left = timerLeft(t);
+  const isl = $('island');
+  isl.classList.toggle('live-rec', !t && rec.length > 0);
+  isl.classList.toggle('live-timer', !!t);
+  isl.classList.toggle('timer-paused', !!(t && !t.ends_at));
+
+  // Pastille sans musique.
+  if (t) {
+    setIcon($('l-icon'), ringSvg(t.total ? left / t.total : 0));
+    setText('l-main', clockText(left));
+    setText('l-sub', t.ends_at ? t.label || 'Minuteur' : 'En pause');
+    const ctl = $('l-ctl');
+    if (!ctl._built) {
+      ctl._built = true;
+      ctl.append(
+        h('button', { class: 'l-btn', 'data-k': 'pause', 'aria-label': 'Pause', onclick: (e) => { e.stopPropagation(); toggleTimer(); } }),
+        h('button', { class: 'l-btn', 'aria-label': 'Arrêter le minuteur', title: 'Arrêter', onclick: (e) => { e.stopPropagation(); invoke('timer_set', { seconds: 0 }); } }, icon(I.stop)),
+      );
+    }
+    const pb = ctl.firstChild;
+    setIcon(pb, t.ends_at ? I.pause : I.play);
+    pb.title = t.ends_at ? 'Pause' : 'Reprendre';
+    ctl.hidden = false;
+  } else if (rec.length) {
+    setIcon($('l-icon'), cam.length ? I.cam : I.mic);
+    setText('l-main', recApps);
+    setText('l-sub', recText);
+    $('l-ctl').hidden = true;
+  }
+  $('iv-live').title = t ? `Minuteur${t.label ? ` « ${t.label} »` : ''} : ${clockText(left)}` : rec.length ? recTitle : '';
+  // Puces : à côté de la musique, ou du minuteur pour le micro.
+  const chips = [];
+  if (t && mediaVisible()) chips.push(chip('c-timer', I.timer, clockText(left), 'Minuteur'));
+  if (rec.length && (t || mediaVisible())) chips.push(chip('c-rec', cam.length ? I.cam : I.mic, '', recTitle));
+  $('i-chips').replaceChildren(...(mediaVisible() ? chips : []));
+  $('l-chips').replaceChildren(...(t ? chips.filter((c) => c.classList.contains('c-rec')) : []));
+  checkTimerDone(t, left);
+}
+
+function toggleTimer() {
+  const t = liveTimer();
+  if (t) invoke('timer_pause', { paused: !!t.ends_at, left: timerLeft(t) });
+}
+
+/** Fin du minuteur : alerte qui reste jusqu'à ce qu'on la retire, avec un son. */
+function checkTimerDone(t, left) {
+  if (!t || !t.ends_at || left > 0 || island.timerDone === t.id) return;
+  island.timerDone = t.id;
+  if (!alertsHere()) return;
+  invoke('chime').catch(() => {});
+  const label = t.label;
+  localAlert({
+    app: 'Minuteur', icon: I.timer, sticky: true,
+    title: label ? `« ${label} » : c'est l'heure` : 'Minuteur terminé',
+    body: `${clockText(t.total)} écoulées`,
+    buttons: [
+      { label: '+5 min', run: () => invoke('timer_set', { seconds: 300, label }) },
+      { label: 'Relancer', run: () => invoke('timer_set', { seconds: t.total / 1000, label }) },
+    ],
+  });
+  invoke('timer_set', { seconds: 0 });
+}
+
+/** Rafraîchit chaque seconde tant qu'une activité tourne. */
+function tickLive() {
+  clearTimeout(island.liveTimer);
+  renderLive();
+  const before = island.mode;
+  layoutIsland();
+  if (before !== island.mode) scheduleFit();
+  if (liveVisible()) island.liveTimer = setTimeout(tickLive, 1000 - (Date.now() % 1000) + 15);
+}
+
+// ===================================================== îlot : indicateurs rapides
+// Batterie branchée ou faible, réseau, Verr. Maj, disposition du clavier : une pastille brève.
+const was = { charging: null, percent: null, net: null };
+function statusToasts(s) {
+  const b = s.battery;
+  if (b && was.charging !== null && b.charging !== was.charging) {
+    showToast({ icon: batterySvg(b), label: b.charging ? 'Branchée' : 'Sur batterie', value: b.percent, text: `${b.percent} %` }, 2200);
+  } else if (b && !b.charging && was.percent !== null) {
+    for (const seuil of [20, 10, 5]) {
+      if (was.percent > seuil && b.percent <= seuil) {
+        showToast({ icon: batterySvg(b), label: 'Batterie faible', value: b.percent, text: `${b.percent} %`, crit: true }, 5000);
+      }
+    }
+  }
+  if (was.net !== null && s.net !== was.net) {
+    const label = s.net === 'wifi' ? 'Wi-Fi connecté' : s.net === 'ethernet' ? 'Ethernet connecté' : 'Hors ligne';
+    showToast({ icon: s.net === 'wifi' ? I.wifi : s.net === 'ethernet' ? I.ethernet : I.offline, label, crit: s.net === 'none' }, 2200);
+  }
+  if (b) Object.assign(was, { charging: b.charging, percent: b.percent });
+  was.net = s.net;
+}
+
+// ================================================================ appel Teams
+// Appel entrant (teams.rs) : photo, nom, refuser et décrocher. Prioritaire sur la musique et les toasts.
+function initials(name) {
+  const parts = (name || '').replace(/\(.*?\)/g, '').trim().split(/\s+/).filter(Boolean);
+  return ((parts[0]?.[0] || '') + (parts.length > 1 ? parts[parts.length - 1][0] : '')).toUpperCase() || '?';
+}
+
+function renderCall() {
+  const c = S.call;
+  const el = $('island');
+  el.classList.remove('call-busy');
+  island.callBusy = false;
+  if (c && callHere()) {
+    setText('c-name', c.caller || 'Appel entrant');
+    setText('c-sub', c.video ? 'Appel vidéo Teams' : 'Appel Teams');
+    const av = $('c-avatar');
+    let img = av.querySelector('img');
+    if (c.avatar) {
+      if (!img) { img = h('img', { alt: '', draggable: 'false' }); av.prepend(img); }
+      if (img.getAttribute('src') !== c.avatar) img.setAttribute('src', c.avatar);
+    } else {
+      img?.remove();
+    }
+    setText('c-initials', initials(c.caller));
+    $('c-initials').hidden = !!c.avatar;
+    av.style.setProperty('--hue', String(hue(c.caller || '?')));
+    // Un appel ferme ce qui était ouvert : l'îlot passe devant.
+    closeAll();
+  } else {
+    island.callAcked = 0;
+  }
+  layoutIsland();
+}
+
+function callAction(action) {
+  if (!S.call || island.callBusy) return;
+  island.callBusy = true;
+  $('island').classList.add('call-busy');
+  setText('c-sub', action === 'accept' ? 'Connexion…' : 'Appel refusé');
+  invoke('call_action', { id: S.call.id, action }).catch(() => {});
 }
 
 // ======================================================================= média
@@ -632,38 +1124,9 @@ function claudeCalc() {
 }
 
 let lastFive = null;
+/** Quota Claude : rien dans la barre, seulement l'alerte dans l'îlot au franchissement de 80 % puis 95 %. */
 function renderClaude() {
-  const k = claudeCalc();
-  const el = $('claude');
-  el.hidden = S.config?.show_claude === false;
-  const five = k?.five;
-  const week = k?.week;
-  const used = five?.used ?? 0;
-  $('claude-ring').style.strokeDashoffset = String(87.96 * (1 - Math.min(used, 100) / 100));
-  setText('claude-5h', five ? pct(five.used) : '–');
-  setText('claude-7d', `7 j ${week ? pct(week.used) : '–'}`);
-  // Puces : écart avec le rythme régulier (+ = de trop, − = de marge), comme les barres du panneau.
-  const chip = (id, g, extra) => {
-    const e = $(id);
-    e.hidden = !g || g.n === 0;
-    if (!e.hidden) {
-      setText(e, g.short);
-      e.className = `delta${extra}${g.cls === 'plus' ? ' crit' : g.cls === 'hot' ? ' hot' : ' minus'}`;
-    }
-  };
-  const g5 = k ? gap(five, 5 * 3600, k.now) : null;
-  const g7 = k ? gap(week, 7 * 86400, k.now) : null;
-  chip('claude-delta', g5, '');
-  chip('claude-7d-delta', g7, ' week');
-  const worst = Math.max(used, week?.used ?? 0);
-  el.classList.toggle('warn', level(worst) === 'warn');
-  el.classList.toggle('crit', level(worst) === 'crit');
-  const age = k?.c.updated ? Date.now() / 1000 - k.c.updated : Infinity;
-  el.classList.toggle('stale', !five || age > 6 * 3600);
-  el.title = five
-    ? `Claude — 5 h : ${pct(five.used)}${g5 ? ` (${g5.label})` : ''} · 7 j : ${week ? pct(week.used) : '–'}${g7 ? ` (${g7.label})` : ''}`
-    : 'Claude — aucune donnée de quota pour le moment';
-  // Alerte dans l'îlot au franchissement de 80 % puis 95 %.
+  const five = claudeCalc()?.five;
   if (five && lastFive != null) {
     for (const seuil of [80, 95]) {
       if (lastFive < seuil && five.used >= seuil) {
@@ -674,19 +1137,6 @@ function renderClaude() {
   if (five) lastFive = five.used;
 }
 
-// Où mène le rythme actuel : % atteint à la réinitialisation si la conso continue pareil.
-function pace(w, span, now) {
-  if (!w?.resets_at) return { proj: null, over: false, cls: '', text: '' };
-  if (w.used >= 100) return { proj: 100, over: true, hit: 0, cls: 'crit', text: 'limite atteinte' };
-  const elapsed = clamp(now - (w.resets_at - span), 0, span);
-  // Trop tôt dans la période pour en tirer un rythme.
-  if (elapsed < span * 0.04) return { proj: null, over: false, cls: '', text: 'ça démarre' };
-  const proj = (w.used / elapsed) * span;
-  const over = proj >= 100;
-  const hit = w.used > 0 ? ((100 - w.used) / w.used) * elapsed : Infinity;
-  return { proj, over, hit, cls: over ? 'crit' : proj >= 85 ? 'hot' : 'minus', text: over ? 'trop vite' : proj >= 85 ? 'tout juste' : 'ça passe' };
-}
-
 // Où tu devrais être avec une conso régulière (100 % pile à la réinitialisation), et l'écart.
 // Au-dessus de ce point, la conso ne tient pas jusqu'à la remise à zéro.
 function gap(w, span, now) {
@@ -695,142 +1145,72 @@ function gap(w, span, now) {
   const delta = w.used - expected;
   const n = Math.round(delta);
   const cls = n >= 5 ? 'plus' : n >= 1 ? 'hot' : n <= -1 ? 'minus' : '';
-  const label = n >= 1 ? `+${n} de trop` : n <= -1 ? `−${-n} de marge` : 'pile dans le rythme';
-  return { expected, delta, n, cls, label, short: n >= 1 ? `+${n}` : `−${-n}` };
-}
-
-function deltaBar(label, w, span, now) {
-  const g = gap(w, span, now);
-  if (!g) return null;
-  const used = clamp(w.used, 0, 100);
-  const lo = Math.min(used, g.expected);
-  const hi = Math.max(used, g.expected);
-  return h('div', { class: 'dbar-row' },
-    h('div', { class: 'p-line' }, h('span', { class: 'p-label' }, label), h('span', { class: `dbar-delta ${g.cls}` }, g.label)),
-    h('div', { class: 'dbar' },
-      h('b', { class: 'fill', style: `width:${g.delta > 0 ? g.expected : used}%` }),
-      Math.abs(g.n) >= 1 && h('i', { class: `gap ${g.delta > 0 ? g.cls : 'minus'}`, style: `left:${lo}%;width:${hi - lo}%` }),
-      h('span', { class: 'cursor', style: `left:${g.expected}%` })),
-    h('div', { class: 'dbar-legend' },
-      h('span', null, 'Tu es à ', h('b', null, pct(w.used))),
-      h('span', null, 'tu devrais être à ', h('b', null, pct(g.expected)))));
-}
-
-function pie(value, cls) {
-  const v = clamp(value, 0, 100);
-  const s = svg('svg', { class: `pie ${cls ?? level(v)}`, viewBox: '0 0 36 36' });
-  s.append(svg('circle', { class: 'rest', cx: 18, cy: 18, r: 16 }));
-  if (v >= 99.5) s.append(svg('circle', { class: 'part', cx: 18, cy: 18, r: 16 }));
-  else if (v > 0) {
-    const a = (v / 100) * 2 * Math.PI;
-    const x = (18 + 16 * Math.sin(a)).toFixed(2);
-    const y = (18 - 16 * Math.cos(a)).toFixed(2);
-    s.append(svg('path', { class: 'part', d: `M18 18V2A16 16 0 ${v > 50 ? 1 : 0} 1 ${x} ${y}Z` }));
-  }
-  return s;
-}
-
-function pieCard(label, w, span, now) {
-  const p = pace(w, span, now);
-  return h('div', { class: 'pie-card', title: p.proj != null ? `En continuant comme ça : ${pct(p.proj)} à la réinitialisation` : '' },
-    pie(w?.used ?? 0),
-    h('div', { class: 'pie-v' }, w ? pct(w.used) : '–'),
-    h('div', { class: 'pie-k' }, label),
-    h('div', { class: 'pie-reset' }, w?.resets_at ? `reset dans ${duration(w.resets_at - now)}` : 'pas de données'));
-}
-
-// Le 4e graphique : où mène le rythme de la semaine, et est-ce que ça dépasse.
-function weekVerdict(k) {
-  const p = pace(k.week, 7 * 86400, k.now);
-  if (p.proj == null) return null;
-  const sub = k.week.used >= 100
-    ? `Limite de la semaine atteinte. Retour dans ${duration(k.weekLeft)}.`
-    : p.over
-      ? `En continuant comme ça, plus de quota dans ${duration(p.hit)}, soit ${duration(Math.max(k.weekLeft - p.hit, 0))} avant le retour à zéro.`
-      : `En continuant comme ça, tu finis la semaine à ${pct(p.proj)}${p.proj >= 85 ? ' : ça passe, mais tout juste.' : ' : il te reste de la marge.'}`;
-  return h('div', { class: `verdict ${p.over ? 'over' : 'under'}` },
-    pie(p.proj, p.over ? 'crit' : p.proj >= 85 ? 'warn' : 'good'),
-    h('div', { class: 'verdict-txt' },
-      h('div', { class: 'verdict-k' }, 'Fin de semaine, à ce rythme'),
-      h('div', { class: 'verdict-v' }, p.over ? 'Tu dépasses' : 'Tu ne dépasses pas'),
-      h('div', { class: 'verdict-sub' }, sub)));
+  const label = n >= 1 ? 'de trop' : n <= -1 ? 'de marge' : 'pile dans le rythme';
+  return { expected, delta, n, cls, label, short: n >= 1 ? `+${n}` : n <= -1 ? `−${-n}` : '0' };
 }
 
 function bar(value, cls) {
   return h('div', { class: 'p-bar' }, h('b', { class: cls || level(value), style: `width:${clamp(value, 0, 100)}%` }));
 }
 
-function claudeBody(k, compact) {
-  const m = k.c.model;
-  return [
-    h('div', { class: 'pies' },
-      pieCard('Session 5 h', k.five, 5 * 3600, k.now),
-      pieCard('Semaine', k.week, 7 * 86400, k.now),
-      m && pieCard(m.name, m, 7 * 86400, k.now)),
-    h('div', { class: 'dbars' },
-      deltaBar('Session 5 h', k.five, 5 * 3600, k.now),
-      deltaBar('Semaine', k.week, 7 * 86400, k.now),
-      m && deltaBar(m.name, m, 7 * 86400, k.now)),
-    weekVerdict(k),
-    !compact && h('div', { class: 'p-sep' }),
-  ];
-}
-
-function claudePanel() {
+/** Volet de l'horloge : trois chiffres, session 5 h, semaine, et l'écart de la semaine avec un rythme régulier. */
+function claudeCard() {
   const k = claudeCalc();
-  if (!k) return [h('div', { class: 'p-empty' }, 'Aucune donnée Claude pour le moment.')];
-  const sessions = k.c.sessions || [];
-  const updated = k.c.updated ? `mis à jour il y a ${duration(k.now - k.c.updated)}` : 'aucune donnée';
+  const stale = !k?.five || k.now - (k.c.updated || 0) > 6 * 3600;
+  const head = h('div', { class: 'p-head' }, h('span', { class: 'p-title' }, 'Claude'),
+    h('span', { class: 'p-sub' }, k?.resetIn > 0 ? `5 h : retour à zéro dans ${duration(k.resetIn)}` : ''));
+  if (!k) return [head, h('div', { class: 'p-empty' }, 'Aucune donnée Claude pour le moment.')];
+  const g7 = gap(k.week, 7 * 86400, k.now);
+  const stat = (value, label, w, title) => h('div', { class: `cl-stat ${level(value ?? 0)}`, title },
+    h('b', null, w ? pct(value) : '–'),
+    h('span', null, label),
+    w && bar(value));
   return [
-    h('div', { class: 'p-head' }, h('span', { class: 'p-title' }, 'Claude Code'), h('span', { class: 'p-sub' }, updated)),
-    claudeBody(k, false),
-    h('div', { class: 'p-line' }, h('span', { class: 'p-label' }, 'Sessions actives'), h('span', { class: 'p-value' }, String(sessions.length))),
-    sessions.length
-      ? h('div', { class: 'p-list' }, sessions.slice(0, 8).map((s) => h('div', { class: 'p-item' },
-          h('span', { class: 'name' }, h('i', { class: 'live' }), s.project),
-          h('span', { class: 'meta' }, s.idle_s < 15 ? 'en cours' : `il y a ${duration(s.idle_s)}`))))
-      : h('div', { class: 'p-empty' }, 'Aucune session Claude Code en cours.'),
-    (!k.five || k.now - (k.c.updated || 0) > 6 * 3600) && h('div', { class: 'p-hint' },
+    head,
+    h('div', { class: `cl-stats${stale ? ' stale' : ''}` },
+      stat(k.five?.used, 'Session 5 h', k.five,
+        k.five?.resets_at ? `Session de 5 h : ${pct(k.five.used)}, retour à zéro dans ${duration(k.resetIn)}` : ''),
+      stat(k.week?.used, 'Semaine', k.week,
+        k.week?.resets_at ? `Semaine : ${pct(k.week.used)}, retour à zéro dans ${duration(k.weekLeft)}` : ''),
+      h('div', {
+        class: `cl-stat delta-stat ${g7?.cls || ''}`,
+        title: g7 ? `Avec une conso régulière, tu serais à ${pct(g7.expected)} de la semaine. Tu es à ${pct(k.week.used)}.` : '',
+      },
+      h('b', null, g7 ? g7.short : '–'),
+      h('span', null, g7 ? `${g7.label} cette semaine` : 'Écart au rythme'))),
+    stale && h('div', { class: 'p-hint' },
       k.c.auth === 'expired' || k.c.auth === 'none'
         ? 'Connexion Claude Code expirée : ouvre un terminal, lance « claude », puis tape /login. Le quota reviendra tout seul.'
-        : 'Quota indisponible pour le moment (API d\'usage injoignable).'),
+        : k.c.auth === 'unlimited'
+          ? 'Le compte Claude connecté sur ce PC n’a ni limite de session ni limite de semaine à afficher.'
+          : 'Quota indisponible pour le moment (API d\'usage injoignable).'),
   ];
 }
 
 // ===================================================================== système
-function meter(id, value) {
-  const b = $(id);
-  const t = `scaleX(${clamp(value / 100, 0, 1)})`;
-  if (b.style.transform !== t) b.style.transform = t;
-  const cls = level(value);
-  if (b.className !== cls) b.className = cls;
-}
-
+// Processeur, mémoire, carte graphique : dans le panneau du réseau (quick.js), plus dans la barre.
 function renderStats() {
   const s = S.stats;
-  $('sys').hidden = S.config?.show_system === false;
   if (!s) return;
+  statusToasts(s);
   for (const k of ['cpu', 'ram', 'gpu']) {
     if (s[k] == null) continue;
     hist[k].push(s[k]);
     if (hist[k].length > HISTORY) hist[k].shift();
   }
-  setText('cpu', pct(s.cpu));
-  setText('ram', pct(s.ram));
-  meter('cpu-m', s.cpu);
-  meter('ram-m', s.ram);
-  $('gpu-cell').hidden = s.gpu == null;
-  if (s.gpu != null) { setText('gpu', pct(s.gpu)); meter('gpu-m', s.gpu); }
-  setText('down', `↓ ${bytes(s.net_down)}`);
-  setText('up', `↑ ${bytes(s.net_up)}`);
-  $('sys').title = `CPU ${pct(s.cpu)} · RAM ${s.ram_used_gb} / ${s.ram_total_gb} Go${s.gpu != null ? ` · GPU ${pct(s.gpu)}` : ''}`;
   const net = $('net-icon');
   setIcon(net, s.net === 'wifi' ? I.wifi : s.net === 'ethernet' ? I.ethernet : I.offline);
   net.classList.toggle('off', s.net === 'none');
   net.title = s.net === 'wifi' ? 'Wi-Fi' : s.net === 'ethernet' ? 'Ethernet' : 'Pas de connexion';
   const b = $('bat');
   b.hidden = !s.battery;
-  if (s.battery) setText(b, `${s.battery.percent} %${s.battery.charging ? ' ⚡' : ''}`);
+  if (s.battery) {
+    const ico = $('bat-ico');
+    setIcon(ico, batterySvg(s.battery));
+    ico.dataset.level = batteryLevel(s.battery);
+    setText('bat-pct', `${s.battery.percent} %`);
+    b.title = `Batterie ${s.battery.percent} %${s.battery.charging ? ', branchée' : ''}`;
+  }
 }
 
 function spark(values, color) {
@@ -842,25 +1222,6 @@ function spark(values, color) {
     s.append(svg('polyline', { points: pts, stroke: color }));
   }
   return s;
-}
-
-function sysPanel() {
-  const s = S.stats;
-  if (!s) return [h('div', { class: 'p-empty' }, 'Mesures en cours…')];
-  const row = (label, detail, values, color) => h('div', { class: 'p-row' },
-    h('div', { class: 'p-line' }, h('span', { class: 'p-label' }, label), h('span', { class: 'p-value' }, detail)),
-    spark(values, color));
-  return [
-    h('div', { class: 'p-head' }, h('span', { class: 'p-title' }, 'Système'), h('span', { class: 'p-sub' }, '3 dernières minutes')),
-    row('Processeur', pct(s.cpu), hist.cpu, 'var(--violet)'),
-    row('Mémoire', `${s.ram_used_gb} / ${s.ram_total_gb} Go`, hist.ram, 'var(--green)'),
-    s.gpu != null && row('Carte graphique (3D)', pct(s.gpu), hist.gpu, 'var(--claude)'),
-    h('div', { class: 'p-sep' }),
-    h('div', { class: 'p-line' }, h('span', { class: 'p-label' }, 'Réseau'), h('span', { class: 'p-value' }, `↓ ${bytes(s.net_down)}   ↑ ${bytes(s.net_up)}`)),
-    s.battery && h('div', { class: 'p-line' }, h('span', { class: 'p-label' }, 'Batterie'), h('span', { class: 'p-value' }, `${s.battery.percent} %${s.battery.charging ? ' (en charge)' : ''}`)),
-    h('button', { class: 'act', style: 'margin-top:10px;flex-direction:row;justify-content:center;width:100%', onclick: () => { closeAll(); invoke('shortcut', { name: 'taskmgr' }); } },
-      icon(I.pulse), 'Gestionnaire des tâches'),
-  ];
 }
 
 // ====================================================================== volume
@@ -1037,6 +1398,8 @@ function renderKeyboard() {
   if (!cur) return;
   const code = $('lang-code');
   if (code.textContent !== cur.code) {
+    // Changement de clavier (souvent un Alt+Maj par mégarde) : visible même si l'indicateur est rangé.
+    if (code.textContent) showToast({ icon: I.keyboard, label: `Clavier ${cur.name || cur.code}`, text: cur.code }, 1800);
     code.textContent = cur.code;
     code.classList.remove('bump');
     void code.offsetWidth; // relance l'animation
@@ -1076,9 +1439,78 @@ function renderWeather() {
   el.title = `${S.weather.city ? `${S.weather.city} — ` : ''}${wmo(c.weather_code)[0]}, ${Math.round(c.temperature_2m)}° (ressenti ${Math.round(c.apparent_temperature)}°)`;
 }
 
+// Ville de la météo : la position vient de l'adresse IP, fausse sur un réseau d'entreprise (sortie Internet
+// ailleurs). La ville choisie ici vaut pour ce réseau ; ailleurs, la position reste automatique (weather.rs).
+const wEdit = { open: false, node: null, input: null, list: null, note: null, auto: null, timer: 0, results: [] };
+
+function cityEditor() {
+  if (!wEdit.node) {
+    wEdit.input = h('input', {
+      class: 'w-input', type: 'text', spellcheck: 'false', placeholder: 'Ta ville, par exemple Aix-en-Provence',
+      'aria-label': 'Ville pour la météo', oninput: onCityInput,
+      onkeydown: (e) => {
+        if (e.key === 'Enter' && wEdit.results[0]) chooseCity(wEdit.results[0]);
+        if (e.key === 'Escape') { e.stopPropagation(); toggleCityEdit(false); }
+      },
+    });
+    wEdit.list = h('div', { class: 'w-sugg', role: 'listbox' });
+    wEdit.note = h('div', { class: 'w-note' });
+    wEdit.auto = h('button', { class: 'p-sub link w-auto', onclick: () => chooseCity(null) }, 'Revenir à la position automatique');
+    wEdit.node = h('div', { class: 'w-edit' }, wEdit.input, wEdit.list, wEdit.note, wEdit.auto);
+  }
+  const w = S.weather || {};
+  setText(wEdit.note, w.ip_city && w.mode !== 'city'
+    ? `Retenue pour ce réseau, où l'adresse IP te place à ${w.ip_city}. Ailleurs, la position reste automatique.`
+    : 'La ville choisie servira partout.');
+  wEdit.auto.hidden = !w.mode || w.mode === 'auto';
+  return wEdit.node;
+}
+
+function onCityInput() {
+  clearTimeout(wEdit.timer);
+  const q = wEdit.input.value.trim();
+  if (q.length < 2) return showCities([]);
+  wEdit.timer = setTimeout(async () => {
+    let list = [];
+    try { list = await invoke('weather_search', { query: q }); } catch { /* hors ligne */ }
+    if (wEdit.input.value.trim() === q) showCities(list);
+  }, 250);
+}
+
+function showCities(list) {
+  wEdit.results = list;
+  wEdit.list.replaceChildren(...list.map((c) => h('button', { class: 'w-opt', role: 'option', onclick: () => chooseCity(c) },
+    h('b', null, c.name), h('span', null, [c.region, c.country].filter(Boolean).join(', ')))));
+  if (drawer.open) setShape('drawer', rectOf($('drawer')));
+}
+
+function chooseCity(c) {
+  invoke('weather_choose', { place: c ? { name: c.name, lat: c.lat, lon: c.lon } : null }).catch(() => {});
+  wEdit.input.value = '';
+  showCities([]);
+  toggleCityEdit(false);
+}
+
+function toggleCityEdit(on) {
+  wEdit.open = on ?? !wEdit.open;
+  refreshDrawer('weather');
+  if (wEdit.open) requestAnimationFrame(() => wEdit.input.focus());
+}
+
+function cityButton(name) {
+  return h('button', { class: 'p-title w-city', title: 'Changer de ville', 'aria-expanded': String(wEdit.open), onclick: () => toggleCityEdit() },
+    icon(I.pin), name);
+}
+
 function weatherCard() {
   const d = weatherNow();
-  if (!d) return [h('div', { class: 'p-empty' }, 'Météo indisponible pour le moment.')];
+  if (!d) {
+    return [
+      h('div', { class: 'p-head' }, cityButton('Météo')),
+      wEdit.open && cityEditor(),
+      h('div', { class: 'p-empty' }, 'Météo indisponible pour le moment.'),
+    ];
+  }
   const c = d.current;
   const hourFmt = (iso) => `${Number(iso.slice(11, 13))} h`;
   const H = d.hourly || {};
@@ -1110,8 +1542,9 @@ function weatherCard() {
   }
   return [
     h('div', { class: 'p-head' },
-      h('span', { class: 'p-title' }, S.weather.city || 'Météo'),
-      h('span', { class: 'p-sub' }, D.sunrise ? `☀ ${D.sunrise[0].slice(11)} · ☾ ${D.sunset[0].slice(11)}` : '')),
+      cityButton(S.weather.city || 'Météo'),
+      h('span', { class: 'p-sub' }, D.sunrise ? `Lever ${D.sunrise[0].slice(11)} · coucher ${D.sunset[0].slice(11)}` : '')),
+    wEdit.open && cityEditor(),
     h('div', { class: 'w-now' },
       h('span', { class: 'wi' }, icon(weatherSvg(c.weather_code, c.is_day !== 0))),
       h('span', { class: 'w-temp' }, `${Math.round(c.temperature_2m)}°`),
@@ -1124,20 +1557,54 @@ function weatherCard() {
   ];
 }
 
-// ======================================================== zone de notification
-const trayEls = new Map();
-const trayGrid = h('div', { class: 'tray-grid' });
+// ======================================================== barre modulable
+// Éléments rangeables : ceux de maxbar (presse-papiers, capture, météo, clavier) et les icônes de notification
+// des applications. Chacun est dans la barre (ordre de `config.bar_items`), dans les icônes cachées (la flèche)
+// ou masqué (`config.hidden_items`, pour les doublons). On les déplace à la souris : de la barre vers la flèche
+// ou le panneau, du panneau vers la barre ou la zone « Masqués », et d'une place à l'autre dans la barre.
+const BUILTINS = {
+  clip: { el: $('clip-btn'), label: 'Presse-papiers', svg: () => I.clip, run: (a) => openPop('clip', a) },
+  snip: { el: $('snip-btn'), label: "Capture d'écran", svg: () => I.snip, run: () => snip() },
+  weather: {
+    el: $('weather'), label: 'Météo', run: () => openDrawer(),
+    svg: () => { const d = weatherNow(); return d ? weatherSvg(d.current.weather_code, d.current.is_day !== 0) : I.globe; },
+  },
+  lang: {
+    el: $('lang'), label: 'Clavier', run: (a) => openPop('lang', a),
+    text: () => S.keyboard?.layouts.find((l) => l.id === S.keyboard.current)?.code || '',
+  },
+};
+const DEFAULT_BAR = ['clip', 'snip', 'weather', 'lang'];
+const trayKey = (t) => `tray:${t.key}`;
+/** Les éléments de maxbar rangés ailleurs que dans la barre attendent ici, avec leurs écouteurs. */
+const parking = document.createElement('div');
+const barTray = new Map();
+const panelTray = new Map();
 
-function trayButton(t) {
-  let b = trayEls.get(t.id);
+function layoutOf() {
+  return { bar: S.config?.bar_items || DEFAULT_BAR, hidden: S.config?.hidden_items || [] };
+}
+function placeOf(key) {
+  const l = layoutOf();
+  return l.hidden.includes(key) ? 'hidden' : l.bar.includes(key) ? 'bar' : 'menu';
+}
+/** Bouton d'où ouvrir un panneau : l'élément s'il est dans la barre, sinon la flèche des icônes cachées. */
+function slotAnchor(key) {
+  const el = BUILTINS[key]?.el;
+  return el && $('slots').contains(el) && !el.hidden ? el : $('tray-btn');
+}
+
+function trayButton(t, map) {
+  const key = trayKey(t);
+  let b = map.get(key);
   if (!b) {
-    b = h('button', { class: 'tray-ico' }, h('img', { alt: '', draggable: 'false' }));
-    const send = (button) => invoke('tray_click', { id: b._id, button });
+    b = h('button', { class: 'tray-ico', 'data-slot': key }, h('img', { alt: '', draggable: 'false' }));
+    const send = (button) => { if (!drag.justDropped) invoke('tray_click', { id: b._id, button }); };
     b.addEventListener('click', (e) => { if (e.detail <= 1) send('left'); });
     b.addEventListener('dblclick', () => send('double'));
     b.addEventListener('auxclick', (e) => { if (e.button === 1) send('middle'); });
     b.addEventListener('contextmenu', (e) => { e.preventDefault(); send('right'); });
-    trayEls.set(t.id, b);
+    map.set(key, b);
   }
   b._id = t.id;
   const img = b.firstChild;
@@ -1147,22 +1614,212 @@ function trayButton(t) {
   return b;
 }
 
-function trayPanel() {
-  const list = S.tray || [];
-  if (!list.length) {
-    return [h('div', { class: 'tray-empty' }, S.config?.tray === false
-      ? 'Zone de notification désactivée (option "tray" de la config).'
-      : 'Aucune icône pour le moment.')];
+/** Élément de maxbar affiché dans le panneau (icônes cachées ou masquées). */
+const builtinEls = new Map();
+function builtinButton(key) {
+  const item = BUILTINS[key];
+  let b = builtinEls.get(key);
+  if (!b) {
+    b = h('button', { class: 'tray-ico builtin', 'data-slot': key, title: item.label, 'aria-label': item.label });
+    b.addEventListener('click', () => { if (!drag.justDropped) item.run($('tray-btn')); });
+    builtinEls.set(key, b);
   }
-  const nodes = list.map(trayButton);
-  const keep = new Set(nodes);
-  for (const [id, b] of trayEls) if (!keep.has(b)) trayEls.delete(id);
-  trayGrid.style.setProperty('--cols', String(clamp(Math.ceil(Math.sqrt(list.length * 1.4)), 3, 7)));
-  nodes.forEach((n, i) => n.style.setProperty('--i', String(i)));
+  if (item.text) setText(b, item.text() || item.label.slice(0, 3));
+  else setIcon(b, item.svg());
+  return b;
+}
+
+/** Tous les éléments rangeables présents en ce moment. */
+function slotKeys() {
+  const keys = Object.keys(BUILTINS).filter((k) => k !== 'weather' || weatherNow()).filter((k) => k !== 'lang' || S.keyboard?.layouts?.length);
+  for (const t of S.tray || []) if (!keys.includes(trayKey(t))) keys.push(trayKey(t));
+  return keys;
+}
+
+function reorderChildren(parent, nodes) {
+  nodes.forEach((n, i) => { if (parent.children[i] !== n) parent.insertBefore(n, parent.children[i] || null); });
+  while (parent.children.length > nodes.length) parent.lastChild.remove();
+}
+
+/** Barre : les éléments de `bar_items`, dans l'ordre ; les autres vont au parking. */
+function renderSlots() {
+  if (drag.active) { drag.dirty = true; return; }
+  const { bar } = layoutOf();
+  const trays = new Map((S.tray || []).map((t) => [trayKey(t), t]));
+  const nodes = [];
+  for (const key of bar) {
+    if (BUILTINS[key]) nodes.push(BUILTINS[key].el);
+    else if (trays.has(key)) nodes.push(trayButton(trays.get(key), barTray));
+  }
+  for (const [key, item] of Object.entries(BUILTINS)) if (!bar.includes(key)) parking.append(item.el);
+  for (const [key, b] of barTray) if (!nodes.includes(b)) barTray.delete(key);
+  reorderChildren($('slots'), nodes);
+  scheduleFit();
+  reportDock();
+}
+
+const trayUi = {
+  grid: h('div', { class: 'tray-grid', 'data-drop': 'menu' }),
+  hiddenGrid: h('div', { class: 'tray-grid masked' }),
+  hiddenWrap: null,
+  toggle: h('button', { class: 'p-sub link tray-masked-btn' }),
+  empty: h('div', { class: 'tray-empty' }),
+  showHidden: false,
+};
+trayUi.hiddenWrap = h('div', { class: 'tray-hidden', 'data-drop': 'hidden' },
+  h('div', { class: 'tray-hidden-k' }, 'Masqués : ni dans la barre, ni ici'), trayUi.hiddenGrid);
+trayUi.toggle.addEventListener('click', () => { trayUi.showHidden = !trayUi.showHidden; renderPop(); popResized(); });
+
+function trayPanel() {
+  const keys = slotKeys();
+  const trays = new Map((S.tray || []).map((t) => [trayKey(t), t]));
+  const button = (k) => (BUILTINS[k] ? builtinButton(k) : trayButton(trays.get(k), panelTray));
+  const menu = keys.filter((k) => placeOf(k) === 'menu').map(button);
+  const masked = keys.filter((k) => placeOf(k) === 'hidden').map(button);
+  for (const [key, b] of panelTray) if (!menu.includes(b) && !masked.includes(b)) panelTray.delete(key);
+  const cols = clamp(Math.ceil(Math.sqrt(Math.max(menu.length, 1) * 1.4)), 4, 7);
+  trayUi.grid.style.setProperty('--cols', String(cols));
+  trayUi.hiddenGrid.style.setProperty('--cols', String(cols));
+  menu.forEach((n, i) => n.style.setProperty('--i', String(i)));
   // Mise à jour sur place : réinsérer un élément relancerait son animation d'entrée.
-  nodes.forEach((n, i) => { if (trayGrid.children[i] !== n) trayGrid.insertBefore(n, trayGrid.children[i] || null); });
-  while (trayGrid.children.length > nodes.length) trayGrid.lastChild.remove();
-  return [trayGrid];
+  reorderChildren(trayUi.grid, menu);
+  reorderChildren(trayUi.hiddenGrid, masked);
+  setText(trayUi.empty, S.config?.tray === false
+    ? 'Zone de notification désactivée (option "tray" de la config).'
+    : 'Rien ici. Glisse une icône de la barre jusqu’à cette zone pour la ranger.');
+  trayUi.empty.hidden = menu.length > 0;
+  trayUi.toggle.hidden = masked.length === 0;
+  setText(trayUi.toggle, `${trayUi.showHidden ? 'Cacher' : 'Voir'} les masqués (${masked.length})`);
+  trayUi.hiddenWrap.hidden = !(trayUi.showHidden && masked.length) && !drag.active;
+  return [
+    h('div', { class: 'tray-menu', 'data-drop': 'menu' }, trayUi.grid, trayUi.empty),
+    h('div', { class: 'tray-foot' },
+      h('span', { class: 'tray-hint' }, 'Glisse une icône vers la barre pour la garder en vue.'),
+      trayUi.toggle),
+    trayUi.hiddenWrap,
+  ];
+}
+
+// ------------------------------------------------------- glisser-déposer
+const drag = { src: null, key: '', active: false, ghost: null, marker: null, x0: 0, y0: 0, pid: 0, target: null, justDropped: false, dirty: false };
+
+function wireDrag() {
+  document.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || drag.src) return;
+    const el = e.target.closest?.('#slots > [data-slot], #panel [data-slot]');
+    if (!el) return;
+    Object.assign(drag, { src: el, key: el.dataset.slot, x0: e.clientX, y0: e.clientY, pid: e.pointerId });
+    window.addEventListener('pointermove', dragMove, true);
+    window.addEventListener('pointerup', dragUp, true);
+    window.addEventListener('pointercancel', dragCancel, true);
+  }, true);
+}
+
+function dragMove(e) {
+  if (!drag.active) {
+    if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6) return;
+    dragStart();
+  }
+  const g = drag.ghost;
+  g.style.transform = `translate(${e.clientX - g._w / 2}px, ${e.clientY - g._h / 2}px) scale(1.08)`;
+  showTarget(dropTarget(e.clientX, e.clientY));
+}
+
+function dragStart() {
+  drag.active = true;
+  try { drag.src.setPointerCapture(drag.pid); } catch { /* déjà relâché */ }
+  const r = drag.src.getBoundingClientRect();
+  const g = drag.src.cloneNode(true);
+  g.removeAttribute('id');
+  for (const n of g.querySelectorAll('[id]')) n.removeAttribute('id');
+  g.classList.add('drag-ghost');
+  g.style.width = `${r.width}px`;
+  g.style.height = `${r.height}px`;
+  g._w = r.width;
+  g._h = r.height;
+  root.append(g);
+  drag.ghost = g;
+  drag.marker = h('i', { class: 'slot-marker' });
+  drag.src.classList.add('drag-src');
+  root.classList.add('dragging');
+  // Le panneau montre la zone « Masqués » le temps du déplacement.
+  if (pop.name === 'tray' && trayUi.hiddenWrap.hidden) {
+    trayUi.hiddenWrap.hidden = false;
+    popResized();
+  }
+}
+
+/** Où lâcher : la barre (avec la position), les icônes cachées (flèche ou panneau), ou la zone « Masqués ». */
+function dropTarget(x, y) {
+  const t = document.elementFromPoint(x, y);
+  if (!t) return null;
+  if (t.closest('#tray-btn')) return { place: 'menu', zone: $('tray-btn') };
+  if (pop.name === 'tray' && $('panel').contains(t)) {
+    const hiddenZone = t.closest('[data-drop="hidden"]');
+    return hiddenZone ? { place: 'hidden', zone: hiddenZone } : { place: 'menu', zone: $('panel') };
+  }
+  if (!t.closest('.zone.right')) return null;
+  const kids = [...$('slots').children].filter((c) => c !== drag.src && c !== drag.marker);
+  const before = kids.find((c) => { const r = c.getBoundingClientRect(); return x < r.left + r.width / 2; }) || null;
+  return { place: 'bar', before };
+}
+
+function showTarget(target) {
+  for (const z of document.querySelectorAll('.drop-on')) z.classList.remove('drop-on');
+  drag.target = target;
+  if (target?.place === 'bar') {
+    const slots = $('slots');
+    if (drag.marker.nextSibling !== target.before || drag.marker.parentNode !== slots) slots.insertBefore(drag.marker, target.before);
+  } else {
+    drag.marker.remove();
+    target?.zone.classList.add('drop-on');
+  }
+}
+
+function dragUp() {
+  const target = drag.active ? drag.target : null;
+  const { key, active } = drag;
+  dragEnd();
+  if (!active) return;
+  // Le clic qui suit le relâchement ne doit pas ouvrir l'élément déplacé.
+  drag.justDropped = true;
+  setTimeout(() => { drag.justDropped = false; }, 80);
+  if (target) moveSlot(key, target);
+  else { renderSlots(); if (pop.name === 'tray') { renderPop(); popResized(); } }
+}
+
+function dragCancel() {
+  const active = drag.active;
+  dragEnd();
+  if (active) { renderSlots(); if (pop.name === 'tray') { renderPop(); popResized(); } }
+}
+
+function dragEnd() {
+  window.removeEventListener('pointermove', dragMove, true);
+  window.removeEventListener('pointerup', dragUp, true);
+  window.removeEventListener('pointercancel', dragCancel, true);
+  drag.ghost?.remove();
+  drag.marker?.remove();
+  drag.src?.classList.remove('drag-src');
+  for (const z of document.querySelectorAll('.drop-on')) z.classList.remove('drop-on');
+  root.classList.remove('dragging');
+  Object.assign(drag, { src: null, key: '', active: false, ghost: null, marker: null, target: null, dirty: false });
+}
+
+function moveSlot(key, target) {
+  const l = layoutOf();
+  const bar = l.bar.filter((k) => k !== key);
+  const hidden = l.hidden.filter((k) => k !== key);
+  if (target.place === 'bar') {
+    const at = target.before ? bar.indexOf(target.before.dataset.slot) : -1;
+    bar.splice(at < 0 ? bar.length : at, 0, key);
+  } else if (target.place === 'hidden') {
+    hidden.push(key);
+  }
+  S.config = { ...S.config, bar_items: bar, hidden_items: hidden };
+  renderSlots();
+  if (pop.name === 'tray') { renderPop(); popResized(); }
+  invoke('set_layout', { bar, hidden }).catch(() => {});
 }
 
 // ============================================================= presse-papiers
@@ -1239,9 +1896,9 @@ function clipPanel() {
 
 // ====================================================================== popups
 const pop = { name: null, anchor: null, timer: 0, enterTimer: 0 };
-const POPS = { claude: claudePanel, sys: sysPanel, tray: trayPanel, sound: soundPanel, lang: langPanel, clip: clipPanel };
+const POPS = { tray: trayPanel, sound: soundPanel, lang: langPanel, clip: clipPanel };
 // Sujets qui redessinent chaque popup (le popup son se met à jour sur place, voir refreshMixer).
-const POP_DEPS = { claude: ['claude'], sys: ['stats'], tray: ['tray', 'config'], sound: [], lang: ['keyboard'], clip: ['clipboard'] };
+const POP_DEPS = { tray: ['tray', 'config', 'weather', 'keyboard'], sound: [], lang: ['keyboard'], clip: ['clipboard'] };
 /**
  * Popups qui gèrent leur propre état : `prepare` avant le premier rendu, `open` une fois affiché,
  * `close` à la fermeture (y compris quand un autre popup prend sa place).
@@ -1322,7 +1979,7 @@ function closePop() {
 }
 
 async function refreshPop(topic) {
-  if (!pop.name || !POP_DEPS[pop.name].includes(topic)) return;
+  if (!pop.name || !POP_DEPS[pop.name].includes(topic) || drag.active) return;
   renderPop();
   await setShape('pop', rectOf($('panel')));
 }
@@ -1397,21 +2054,18 @@ function soundCard() {
 
 function actionsSection() {
   const act = (label, ico, name) => h('button', { class: 'act', onclick: () => { closeAll(); invoke('shortcut', { name }); } }, icon(ico), label);
+  const t = liveTimer();
+  const start = (min) => { invoke('timer_set', { seconds: min * 60 }); closeAll(); };
   return [
-    act('Notifications', I.bell, 'notifications'),
+    h('div', { class: 'd-timers' },
+      h('span', { class: 'd-timers-k' }, icon(I.timer), t ? `Minuteur : ${clockText(timerLeft(t))}` : 'Minuteur'),
+      t
+        ? h('button', { class: 'd-timer stop', onclick: () => invoke('timer_set', { seconds: 0 }) }, 'Arrêter')
+        : [5, 15, 25, 45].map((m) => h('button', { class: 'd-timer', title: `Minuteur de ${m} minutes dans l'îlot`, onclick: () => start(m) }, `${m} min`))),
     h('button', { class: 'act', onclick: () => openPop('quick', $('net-btn')) }, icon(I.toggles), 'Réglages rapides'),
     act('Paramètres', I.gear, 'settings'),
     act('Tâches', I.pulse, 'taskmgr'),
-  ];
-}
-
-function claudeCard() {
-  const k = claudeCalc();
-  if (!k) return [h('div', { class: 'p-empty' }, 'Aucune donnée Claude pour le moment.')];
-  return [
-    h('div', { class: 'p-head' }, h('span', { class: 'p-title' }, 'Claude'),
-      h('span', { class: 'p-sub' }, `${(k.c.sessions || []).length} session(s) active(s)`)),
-    claudeBody(k, true),
+    act('Centre Windows', I.bell, 'notifications'),
   ];
 }
 
@@ -1419,11 +2073,12 @@ function renderDrawer() {
   const el = $('drawer');
   const secs = [
     [section('d-head', 0, 'd-head'), headSection],
-    [section('d-weather', 1), weatherCard],
-    [section('d-cal', 2), calendarCard],
-    [section('d-claude', 3), claudeCard],
-    [section('d-sound', 4), soundCard],
-    [section('d-actions', 5, 'actions'), actionsSection],
+    [section('d-notifs', 1), notifCard],
+    [section('d-claude', 2), claudeCard],
+    [section('d-weather', 3), weatherCard],
+    [section('d-cal', 4), calendarCard],
+    [section('d-sound', 5), soundCard],
+    [section('d-actions', 6, 'actions'), actionsSection],
   ];
   el.replaceChildren(...secs.map(([node, fn]) => { node.replaceChildren(...fn().flat().filter(Boolean)); return node; }));
 }
@@ -1442,6 +2097,8 @@ async function openDrawer() {
   collapseIsland();
   clearTimeout(drawer.timer);
   drawer.open = true;
+  notes.unread = 0;
+  renderNotifBadge();
   const now = new Date();
   drawer.month = new Date(now.getFullYear(), now.getMonth(), 1);
   const el = $('drawer');
@@ -1456,6 +2113,7 @@ async function openDrawer() {
 function closeDrawer() {
   if (!drawer.open) return;
   drawer.open = false;
+  wEdit.open = false;
   clearTimeout(drawer.tick);
   $('clock').classList.remove('open');
   const el = $('drawer');
@@ -1470,7 +2128,10 @@ function closeDrawer() {
 
 function refreshDrawer(topic) {
   if (!drawer.open) return;
-  const map = { weather: ['d-weather', weatherCard], claude: ['d-claude', claudeCard] };
+  const map = {
+    weather: ['d-weather', weatherCard], claude: ['d-claude', claudeCard],
+    notifications: ['d-notifs', notifCard], config: ['d-notifs', notifCard], timer: ['d-actions', actionsSection],
+  };
   const m = map[topic];
   const node = m && document.getElementById(m[0]);
   if (!node) return;
@@ -1508,25 +2169,30 @@ function applyConfig() {
 }
 
 const RENDER = {
-  config: () => { applyConfig(); renderDock(); renderMedia(); renderClaude(); renderStats(); renderWeather(); },
-  geometry: applyGeometry,
+  config: () => { applyConfig(); renderDock(); renderMedia(); renderStats(); renderWeather(); renderSlots(); renderNotifBadge(); },
+  geometry: () => { applyGeometry(); renderDock(); },
   pins: renderDock,
   tasks: renderDock,
   apps: renderDock,
-  media: renderMedia,
+  media: () => { renderMedia(); renderLive(); },
   art: renderArt,
   stats: renderStats,
   claude: renderClaude,
   weather: renderWeather,
   volume: renderVolume,
   keyboard: renderKeyboard,
-  tray: () => {},
+  tray: renderSlots,
   clipboard: () => {},
+  call: renderCall,
+  notifications: onNotifications,
+  privacy: tickLive,
+  timer: tickLive,
 };
 
 function apply(topic, payload) {
   S[topic] = payload ?? (topic in EMPTY ? EMPTY[topic] : null);
   RENDER[topic]();
+  scheduleFit();
   refreshPop(topic);
   refreshDrawer(topic);
 }
@@ -1535,48 +2201,72 @@ function wire() {
   // Clic sur Démarrer, loupe et réseau : câblés par launcher.js et quick.js.
   $('start').addEventListener('contextmenu', (e) => { e.preventDefault(); closeAll(); invoke('shortcut', { name: 'power' }); });
   $('peek').addEventListener('click', () => { closeAll(); invoke('shortcut', { name: 'desktop' }); });
-  $('tray-btn').addEventListener('click', () => openPop('tray', $('tray-btn')));
-  $('clip-btn').addEventListener('click', () => openPop('clip', $('clip-btn')));
-  $('snip-btn').addEventListener('click', snip);
-  $('claude').addEventListener('click', () => openPop('claude', $('claude')));
-  $('sys').addEventListener('click', () => openPop('sys', $('sys')));
-  $('weather').addEventListener('click', openDrawer);
+  $('tray-btn').addEventListener('click', () => { if (!drag.justDropped) openPop('tray', $('tray-btn')); });
+  for (const [key, item] of Object.entries(BUILTINS)) item.el.addEventListener('click', (e) => { if (!drag.justDropped) item.run(e.currentTarget); });
+  wireDrag();
   $('clock').addEventListener('click', openDrawer);
   $('clock').addEventListener('contextmenu', (e) => { e.preventDefault(); closeAll(); invoke('shortcut', { name: 'notifications' }); });
   $('vol-btn').addEventListener('click', () => openPop('sound', $('vol-btn')));
   $('vol-btn').addEventListener('contextmenu', (e) => { e.preventDefault(); closeAll(); invoke('shortcut', { name: 'mixer' }); });
-  $('lang').addEventListener('click', () => openPop('lang', $('lang')));
   $('status').addEventListener('wheel', (e) => {
     e.preventDefault();
     invoke('volume', { action: 'step', value: e.deltaY < 0 ? 0.02 : -0.02 });
   }, { passive: false });
-  for (const id of ['claude', 'sys', 'weather', 'clock', 'lang']) {
+  for (const id of ['weather', 'clock', 'lang']) {
     $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $(id).click(); } });
   }
 
   const isl = $('island');
   isl.addEventListener('click', (e) => {
-    if (e.target.closest('[data-media]')) return;
-    if (island.mode === 'compact') expandIsland();
+    if (e.target.closest('[data-media]') || e.target.closest('button') || island.mode === 'call') return;
+    if (island.mode === 'alert') openAlert();
+    else if (island.mode === 'compact') expandIsland();
     else if (island.mode === 'full') collapseIsland();
+    else if (island.mode === 'live' && liveTimer()) toggleTimer();
   });
-  isl.addEventListener('mouseenter', () => { if (island.peek) { island.peek = false; clearTimeout(island.peekTimer); } });
+  isl.addEventListener('mouseenter', () => {
+    if (island.peek) { island.peek = false; clearTimeout(island.peekTimer); }
+    // Une notification survolée reste le temps de la lire.
+    if (island.mode === 'alert') { notes.hover = true; clearTimeout(notes.timer); }
+  });
+  isl.addEventListener('mouseleave', () => { if (notes.hover) { notes.hover = false; armAlert(); } });
+  $('a-close').addEventListener('click', (e) => { e.stopPropagation(); closeAlert(); });
   isl.addEventListener('wheel', (e) => {
     e.preventDefault();
     invoke('volume', { action: 'step', value: e.deltaY < 0 ? 0.02 : -0.02 });
   }, { passive: false });
   isl.querySelectorAll('[data-media]').forEach((b) => b.addEventListener('click', () => mediaAction(b.dataset.media)));
+  $('c-accept').addEventListener('click', () => callAction('accept'));
+  $('c-decline').addEventListener('click', () => callAction('decline'));
+
+  // Raccourcis Windows repris par maxbar (winkey.rs) : ils ouvrent maxbar, plus l'ancienne interface.
+  listen('hotkey', (e) => {
+    const { action, label, index } = e.payload || {};
+    if (label !== LABEL) return;
+    if (action === 'caps') showToast({ icon: I.caps, label: e.payload.on ? 'Verr. Maj activée' : 'Verr. Maj désactivée' }, 1600);
+    else if (action === 'quick') openPop('quick', $('net-btn'));
+    else if (action === 'drawer') openDrawer();
+    else if (action === 'clip') BUILTINS.clip.run(slotAnchor('clip'));
+    else if (action === 'tray') openPop('tray', $('tray-btn'));
+    else if (action === 'dock') {
+      const { head, tail } = dockModel();
+      const item = [...head, ...tail][index];
+      if (item) onAppClick(item, dockEls.get(item.key));
+    }
+  });
 
   document.addEventListener('mousedown', (e) => {
     const t = e.target;
-    if (pop.name && !$('panel').contains(t) && !pop.anchor.contains(t)) closePop();
+    // Panneau des icônes cachées ouvert : on peut y glisser une icône de la barre.
+    const dragFromBar = pop.name === 'tray' && t.closest?.('#slots');
+    if (pop.name && !$('panel').contains(t) && !pop.anchor.contains(t) && !dragFromBar) closePop();
     if (drawer.open && !$('drawer').contains(t) && !$('clock').contains(t) && !$('weather').contains(t)) closeDrawer();
     if (island.expanded && !isl.contains(t)) collapseIsland();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAll(); });
   document.addEventListener('contextmenu', (e) => e.preventDefault());
   window.addEventListener('blur', closeAll);
-  window.addEventListener('resize', () => { layoutIsland(); if (pop.name) placePop(); reportDock(); });
+  window.addEventListener('resize', () => { layoutIsland(); scheduleFit(); if (pop.name) placePop(); reportDock(); });
   // Progression du morceau : uniquement quand l'îlot est déployé et qu'une lecture est en cours.
   setInterval(() => { if (island.mode === 'full' && S.media?.playing) tickMedia(); }, 1000);
 }
@@ -1604,6 +2294,7 @@ async function init() {
   for (const t of TOPICS) if (t in snap && !received.has(t)) apply(t, snap[t]);
   applyGeometry();
   tickClock();
+  scheduleFit();
   requestAnimationFrame(() => document.body.classList.add('ready'));
 }
 

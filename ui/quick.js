@@ -1,4 +1,4 @@
-// Paramètres rapides maison : connexion, Wi-Fi, tuiles, curseurs, alimentation.
+// Paramètres rapides maison : connexion, système (processeur, mémoire, GPU), Wi-Fi, tuiles, curseurs, alimentation.
 // Remplace le volet Win+A : rien d'ici ne doit renvoyer vers l'ancienne interface de Windows.
 (() => {
   'use strict';
@@ -35,11 +35,6 @@
       arc('M7.9 13.1a3 3 0 0 1 4.2 0', 1)}<circle cx="10" cy="15.7" r="0.6"/></svg>`;
   }
 
-  function batteryIcon(percent) {
-    const w = ((Math.round(clamp(percent, 0, 100) / 10) * 9.9) / 10).toFixed(1);
-    return `<svg viewBox="0 0 20 20"><rect x="2.5" y="6" width="13.5" height="8" rx="2"/><path d="M18 8.8v2.4"/>${
-      w > 0 ? `<rect class="lvl" x="4.3" y="7.8" width="${w}" height="4.4" rx=".8"/>` : ''}</svg>`;
-  }
 
   const Q = {
     built: false,
@@ -622,10 +617,35 @@
     const b = s?.battery;
     N.bat.hidden = !b;
     if (!b) return;
-    setIcon(N.batIco, batteryIcon(b.percent));
-    setText(N.batTxt, `${b.percent} %${b.charging ? ' ⚡' : ''}`);
-    N.bat.title = b.charging ? 'Batterie en charge' : 'Sur batterie';
-    N.bat.classList.toggle('low', b.percent <= 15 && !b.charging);
+    setIcon(N.batIco, batterySvg(b));
+    N.batIco.dataset.level = batteryLevel(b);
+    setText(N.batTxt, `${b.percent} %${b.charging ? ' · branchée' : ''}`);
+    N.bat.title = b.charging ? 'Batterie branchée' : 'Sur batterie';
+  }
+
+  // =================================================================== système
+  // Processeur, mémoire et carte graphique : ici plutôt que dans la barre (3 dernières minutes).
+  function sysTile(key, label, color) {
+    const value = h('b', { class: 'q-sys-v' });
+    const detail = h('span', { class: 'q-sys-d' });
+    const graph = h('div', { class: 'q-sys-g' });
+    const el = h('div', { class: 'q-sys-tile' }, h('span', { class: 'q-sys-k' }, label), value, detail, graph);
+    el._p = { key, value, detail, graph, color };
+    return el;
+  }
+
+  function renderSys(s) {
+    if (!N.sysTiles) return;
+    for (const tile of N.sysTiles) {
+      const { key, value, detail, graph, color } = tile._p;
+      const v = s?.[key];
+      tile.hidden = key === 'gpu' && v == null;
+      if (v == null) continue;
+      setText(value, pct(v));
+      value.className = `q-sys-v ${level(v)}`;
+      setText(detail, key === 'ram' && s.ram_total_gb ? `${String(s.ram_used_gb).replace('.', ',')} / ${String(s.ram_total_gb).replace('.', ',')} Go` : '');
+      graph.replaceChildren(spark(hist[key], color));
+    }
   }
 
   function disarm() {
@@ -691,6 +711,13 @@
     N.details = h('div', { class: 'q-details', hidden: true });
     N.conn = h('section', { class: 'q-sec q-conn', style: '--i:0' }, N.head, N.details);
 
+    N.sysTiles = [sysTile('cpu', 'Processeur', 'var(--violet)'), sysTile('ram', 'Mémoire', 'var(--green)'), sysTile('gpu', 'GPU', 'var(--claude)')];
+    N.sys = h('section', { class: 'q-sec q-sys', style: '--i:1' },
+      h('div', { class: 'q-shead' },
+        h('span', { class: 'q-label' }, 'Système'),
+        h('button', { class: 'p-sub link', onclick: () => { closeAll(); invoke('shortcut', { name: 'taskmgr' }); } }, 'Gestionnaire des tâches ›')),
+      h('div', { class: 'q-sys-row' }, N.sysTiles));
+
     N.wifiSwitch = h('button', {
       class: 'q-switch', role: 'switch', 'aria-checked': 'false', 'aria-label': 'Wi-Fi',
       onclick: () => setRadio('wifi', !Q.wifi?.radio),
@@ -734,7 +761,7 @@
       return b;
     }));
 
-    Q.nodes = [N.conn, N.wifi, N.tiles, N.plans, N.sliders, N.foot, N.powerMenu];
+    Q.nodes = [N.conn, N.sys, N.wifi, N.tiles, N.plans, N.sliders, N.foot, N.powerMenu];
     Q.built = true;
   }
 
@@ -808,6 +835,7 @@
       renderTiles();
       renderBrightness();
       renderBattery(S.stats);
+      renderSys(S.stats);
     },
     open() {
       refreshNet();
@@ -846,6 +874,7 @@
     if (Q.open) {
       renderRates(s);
       renderBattery(s);
+      renderSys(s);
     }
   });
 

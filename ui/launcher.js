@@ -28,6 +28,7 @@
     window: svg('<rect x="3" y="4" width="14" height="12" rx="2"/><path d="M3 7.4h14"/>'),
     calc: svg('<rect x="4.2" y="2.6" width="11.6" height="14.8" rx="2.2"/><path d="M7 6h6M7.2 10h.01M10 10h.01M12.8 10h.01M7.2 13.4h.01M10 13.4h.01M12.8 13.4h.01"/>'),
     check: svg('<path d="m4.6 10.4 3.4 3.4 7.4-7.6"/>'),
+    timer: svg('<circle cx="10" cy="11" r="6.2"/><path d="M10 7.6V11l2.2 1.6M7.8 2.6h4.4"/>'),
     globe: svg('<circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c1.9 2.1 2.8 4.4 2.8 7s-.9 4.9-2.8 7c-1.9-2.1-2.8-4.4-2.8-7S8.1 5.1 10 3z"/>'),
     fileSearch: svg('<path d="M9 17H5.4A1.4 1.4 0 0 1 4 15.6V4.4A1.4 1.4 0 0 1 5.4 3h5.4l3.6 3.6v2.2"/><circle cx="13" cy="13" r="2.6"/><path d="m15 15 2 2"/>'),
     tool: svg('<path d="M12.7 3.3a3.8 3.8 0 0 0-4.6 5L3.7 12.7a1.7 1.7 0 0 0 2.4 2.4l4.4-4.4a3.8 3.8 0 0 0 5-4.6l-2.2 2.2-2-.4-.4-2z"/>'),
@@ -505,6 +506,34 @@
     };
   }
 
+  // =============================================================== minuteur
+  // « minuteur 10 », « timer 25 », « 10 min », « 1h30 », « 90 s », « minuteur 5 pâtes » : un compte à rebours
+  // dans l'îlot (tous les écrans), avec une alerte et un son à la fin.
+  function timerItem(raw) {
+    const q = raw.trim().toLowerCase().replace(',', '.');
+    const m = q.match(/^(?:(minuteur|timer|chrono|minute|rappel)\s*)?(\d+(?:\.\d+)?)\s*(h|heures?|min|minutes?|mn|m|s|sec|secondes?)?(?:\s*(\d+))?(?:\s+(.+))?$/);
+    if (!m) return null;
+    const [, word, num, unit, extra, label] = m;
+    if (!word && !unit) return null;
+    const n = parseFloat(num);
+    let sec = /^h/.test(unit || '') ? n * 3600 + (extra ? +extra * 60 : 0) : /^s/.test(unit || '') ? n : n * 60;
+    sec = Math.round(sec);
+    if (!(sec > 0) || sec > 24 * 3600) return null;
+    const name = (label || '').trim();
+    const hh = Math.floor(sec / 3600);
+    const mm = Math.floor((sec % 3600) / 60);
+    const ss = sec % 60;
+    const human = [hh && `${hh} h`, mm && `${mm} min`, ss && `${ss} s`].filter(Boolean).join(' ');
+    return {
+      strong: !!word,
+      it: {
+        key: 'timer', title: `Minuteur de ${human}${name ? ` « ${name} »` : ''}`,
+        sub: "Compte à rebours dans l'îlot, avec une alerte à la fin", glyph: G.timer, tint: 'var(--amber)', hint: 'Lancer',
+        run: () => { invoke('timer_set', { seconds: sec, label: name || null }); closeAll(); },
+      },
+    };
+  }
+
   function webItem(raw) {
     const q = raw.trim();
     const base = S.config?.search_url || DEFAULT_SEARCH;
@@ -580,9 +609,10 @@
     }
 
     const calc = calcItem(raw);
+    const timer = timerItem(raw);
     const web = webItem(raw);
     const top = [apps[0], wins[0], sets[0], recs[0]].filter(Boolean).sort(byScore)[0];
-    const best = calc?.strong ? calc.it : top?.it || calc?.it || web;
+    const best = timer?.strong ? timer.it : calc?.strong ? calc.it : top?.it || timer?.it || calc?.it || web;
     const pick = (list, n) => list.map((x) => x.it).filter((it) => it !== best).slice(0, n);
     return {
       best,
@@ -592,6 +622,7 @@
         ['Paramètres', pick(sets, LIMIT.set)],
         ['Fichiers récents', pick(recs, LIMIT.rec)],
         ['Calcul', calc && calc.it !== best ? [calc.it] : []],
+        ['Minuteur', timer && timer.it !== best ? [timer.it] : []],
         ['Rechercher', [web, filesItem(raw)].filter((it) => it !== best)],
       ],
     };
@@ -1278,7 +1309,13 @@
   $('search').addEventListener('click', openSearch);
   document.addEventListener('keydown', onKey, true);
   window.addEventListener('focus', () => { if (pop.name === 'launcher') focusInput(); });
-  listen('launcher', (e) => (e.payload === 'search' ? openSearch() : toggle()));
+  // Touche Windows : seule la barre de l'écran où se trouve la souris ouvre le lanceur.
+  listen('launcher', (e) => {
+    const { mode, label } = typeof e.payload === 'string' ? { mode: e.payload } : e.payload || {};
+    if (label && label !== LABEL) return;
+    if (mode === 'search') openSearch();
+    else toggle();
+  });
   listen('launcher-index', () => {
     if (L.loading) L.again = true;
     else if (pop.name === 'launcher') loadApps();

@@ -12,8 +12,8 @@ use crate::pins::APPS;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
-use windows::core::{Interface, BOOL, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, FALSE, HWND, LPARAM, TRUE, WPARAM};
+use windows::core::{Interface, BOOL, GUID, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, FALSE, HWND, LPARAM, PROPERTYKEY, TRUE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
@@ -23,6 +23,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EnumChildWindows, EnumWindows, GetAncestor, GetForegroundWindow, GetMessageW, GetWindow,
@@ -42,6 +43,9 @@ struct Win {
     key: String,
     title: String,
     minimized: bool,
+    /// Écran de la fenêtre (clé de `appbar::monitor_key`) : le dock d'une barre secondaire ne montre que les
+    /// fenêtres de son écran.
+    mon: String,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -57,12 +61,25 @@ struct AppInfo {
     icon: Option<String>,
 }
 
-/// Épingle : `path` sert à lancer (exe ou raccourci), `key` à reconnaître ses fenêtres (exe cible).
+/// Épingle : `path` sert à lancer (exe ou raccourci), `key` à reconnaître ses fenêtres : l'exe cible, ou
+/// `aumid:<id>` si le raccourci déclare un identifiant d'app.
 #[derive(Serialize, Clone, PartialEq)]
 struct Pin {
     path: String,
     key: String,
+    /// Exe visé, en minuscules : sert aux fenêtres qui ne déclarent pas d'identifiant d'app.
+    #[serde(skip)]
+    exe: String,
 }
+
+/// Préfixe de la clé d'une épingle reconnue à son identifiant d'app. Plusieurs apps peuvent partager un
+/// exe : une web app Chrome (`chrome.exe --app=…`) a son propre identifiant, posé sur sa fenêtre, alors
+/// qu'elle tourne dans le même process que le navigateur.
+const AUMID: &str = "aumid:";
+
+/// System.AppUserModel.ID (propkey.h), redéclarée pour ne pas activer Win32_Storage_EnhancedStorage.
+const PKEY_APP_USER_MODEL_ID: PROPERTYKEY =
+    PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
 
 enum Ev {
     Dirty,
@@ -101,7 +118,7 @@ pub fn active_window() -> HWND {
 }
 
 fn set_active(h: HWND) {
-    if !h.is_invalid() && h != appbar::hwnd() {
+    if !h.is_invalid() && !appbar::is_bar(h) {
         ACTIVE.store(h.0 as isize, Relaxed);
     }
 }
@@ -111,9 +128,12 @@ struct Cache {
     apps: HashMap<String, AppInfo>,
     /// pid -> exe auquel ses fenêtres sont rattachées.
     exe_by_pid: HashMap<u32, String>,
+    /// Exe visés par les épingles (rattachement des assistants au dossier d'une app épinglée).
     pins: HashSet<String>,
     /// raccourci -> exe cible
     links: HashMap<String, Option<String>>,
+    /// raccourci -> identifiant d'app qu'il déclare, en minuscules
+    link_ids: HashMap<String, Option<String>>,
     /// Apps restées sans icône : nombre d'essais et date du dernier.
     retries: HashMap<String, (u8, Instant)>,
 }
@@ -187,14 +207,26 @@ fn refresh(app: &AppHandle, cache: &mut Cache) {
     let pins: Vec<Pin> = pinned
         .iter()
         .map(|p| {
-            let target = pin_target(p, &mut cache.links);
-            Pin { path: p.clone(), key: target.unwrap_or_else(|| p.clone()).to_lowercase() }
+            let exe = pin_target(p, &mut cache.links).unwrap_or_else(|| p.clone()).to_lowercase();
+            let id = pin_aumid(p, &mut cache.link_ids);
+            let key = id.map_or_else(|| exe.clone(), |id| format!("{AUMID}{id}"));
+            Pin { path: p.clone(), key, exe }
         })
         .collect();
-    let keys: HashSet<String> = pins.iter().map(|p| p.key.clone()).collect();
-    if keys != cache.pins {
-        cache.pins = keys;
+    let exes: HashSet<String> = pins.iter().map(|p| p.exe.clone()).collect();
+    if exes != cache.pins {
+        cache.pins = exes;
         cache.exe_by_pid.clear();
+    }
+    // identifiant d'app -> épingle ; exe -> épingle (celle de l'exe lui-même passe avant un raccourci
+    // à identifiant qui le lance).
+    let by_id: HashMap<&str, &str> =
+        pins.iter().filter_map(|p| Some((p.key.strip_prefix(AUMID)?, p.key.as_str()))).collect();
+    let mut by_exe: HashMap<&str, &str> = HashMap::new();
+    for p in &pins {
+        if p.key == p.exe || !by_exe.contains_key(p.exe.as_str()) {
+            by_exe.insert(p.exe.as_str(), p.key.as_str());
+        }
     }
     let mut new_apps = false;
     for pin in &pins {
@@ -217,11 +249,18 @@ fn refresh(app: &AppHandle, cache: &mut Cache) {
         let pid = unsafe { real_pid(h) };
         seen.insert(pid);
         let exe = cache.exe_by_pid.entry(pid).or_insert_with(|| owning_exe(pid, &cache.pins)).clone();
-        let key = if exe.is_empty() { format!("hwnd:{}", h.0 as isize) } else { exe.to_lowercase() };
-        if cache.wants(&key) {
+        let key = if exe.is_empty() { format!("hwnd:{}", h.0 as isize) } else { window_key(h, &exe, &by_id, &by_exe) };
+        // L'app d'une épingle à identifiant est décrite par son raccourci (boucle des épingles), pas par l'exe.
+        if !key.starts_with(AUMID) && cache.wants(&key) {
             new_apps |= cache.store(&key, app_info(&exe, Some(h)));
         }
-        windows.push(Win { hwnd: h.0 as isize, key, title: title(h), minimized: unsafe { IsIconic(h).as_bool() } });
+        windows.push(Win {
+            hwnd: h.0 as isize,
+            key,
+            title: title(h),
+            minimized: unsafe { IsIconic(h).as_bool() },
+            mon: appbar::monitor_key(h),
+        });
     }
     cache.exe_by_pid.retain(|pid, _| seen.contains(pid));
     crate::minrect::set_windows(windows.iter().map(|w| (w.hwnd, w.key.clone())).collect());
@@ -230,6 +269,48 @@ fn refresh(app: &AppHandle, cache: &mut Cache) {
         publish(app, "apps", &cache.apps);
     }
     publish(app, "tasks", &Tasks { windows, active: ACTIVE.load(Relaxed) });
+}
+
+/// Clé d'une fenêtre : l'épingle dont elle porte l'identifiant d'app, sinon celle de son exe. Une fenêtre
+/// qui déclare un autre identifiant que le raccourci épinglé est une autre app : le navigateur Chrome
+/// (« Chrome ») n'est pas rangé sous l'épingle de la web app Notes (« Chrome.www.icloud.com_/notes »).
+fn window_key(h: HWND, exe: &str, by_id: &HashMap<&str, &str>, by_exe: &HashMap<&str, &str>) -> String {
+    let lower = exe.to_lowercase();
+    let id = if by_id.is_empty() { None } else { window_aumid(h) };
+    if let Some(key) = id.as_deref().and_then(|id| by_id.get(id)) {
+        return key.to_string();
+    }
+    match by_exe.get(lower.as_str()) {
+        Some(key) if !key.starts_with(AUMID) || id.is_none() => key.to_string(),
+        _ => lower,
+    }
+}
+
+/// Identifiant d'app posé sur la fenêtre elle-même, en minuscules.
+fn window_aumid(h: HWND) -> Option<String> {
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(h).ok()?;
+        let id = store.GetValue(&PKEY_APP_USER_MODEL_ID).ok()?.to_string().to_lowercase();
+        (!id.is_empty()).then_some(id)
+    }
+}
+
+/// Identifiant d'app déclaré par un raccourci épinglé, en minuscules.
+fn pin_aumid(path: &str, ids: &mut HashMap<String, Option<String>>) -> Option<String> {
+    if !path.to_lowercase().ends_with(".lnk") {
+        return None;
+    }
+    ids.entry(path.to_string())
+        .or_insert_with(|| unsafe {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+            let file: IPersistFile = link.cast().ok()?;
+            let w = sys::wide(path);
+            file.Load(PCWSTR(w.as_ptr()), STGM_READ).ok()?;
+            let store: IPropertyStore = link.cast().ok()?;
+            let id = store.GetValue(&PKEY_APP_USER_MODEL_ID).ok()?.to_string().to_lowercase();
+            (!id.is_empty()).then_some(id)
+        })
+        .clone()
 }
 
 /// Exe visé par une épingle (cible du raccourci), ou None si ce n'est pas un raccourci résolu.
@@ -305,7 +386,7 @@ fn expand_env(s: &str) -> String {
 
 fn pin_info(pin: &Pin) -> AppInfo {
     let lnk = pin.path.to_lowercase().ends_with(".lnk");
-    let target = (pin.key != pin.path.to_lowercase()).then_some(pin.key.as_str());
+    let target = (pin.exe != pin.path.to_lowercase()).then_some(pin.exe.as_str());
     let mut info = app_info(target.unwrap_or(&pin.path), None);
     if lnk {
         if let Some(stem) = Path::new(&pin.path).file_stem() {
@@ -379,7 +460,7 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
 
 /// Règle "Alt+Tab" simplifiée : fenêtres visibles, non possédées, non outils, non masquées (cloaked).
 pub(crate) unsafe fn is_task(h: HWND) -> bool {
-    if !IsWindowVisible(h).as_bool() || h == appbar::hwnd() {
+    if !IsWindowVisible(h).as_bool() || appbar::is_bar(h) {
         return false;
     }
     let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;

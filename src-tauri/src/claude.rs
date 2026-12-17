@@ -85,6 +85,18 @@ struct Api {
 }
 
 impl Api {
+    /// Reprend la dernière mesure enregistrée : le quota s'affiche dès le lancement, sans attendre l'API.
+    fn load() -> Self {
+        let mut api = Api::default();
+        let saved = std::fs::read(last_file()).ok().and_then(|b| serde_json::from_slice::<[f64; 5]>(&b).ok());
+        if let Some([t, q5, r5, q7, r7]) = saved.filter(|v| v[0] as i64 > now() - 8 * 3600) {
+            let reset = |r: f64| (r > 0.0).then_some(r as i64);
+            api.last = Some((t, [(q5, reset(r5)), (q7, reset(r7))], None));
+            api.state = "ok";
+        }
+        api
+    }
+
     fn poll(&mut self) {
         if now() < self.next {
             return;
@@ -102,11 +114,24 @@ impl Api {
             return;
         }
         match fetch(&token) {
-            Some((windows, model)) => {
-                self.last = Some((now() as f64, windows, model));
+            Ok((windows, model)) => {
+                let t = now() as f64;
+                let [(q5, r5), (q7, r7)] = windows;
+                let row = [t, q5, r5.unwrap_or(0) as f64, q7, r7.unwrap_or(0) as f64];
+                let _ = std::fs::write(last_file(), serde_json::to_vec(&row).unwrap_or_default());
+                self.last = Some((t, windows, model));
                 self.state = "ok";
             }
-            None => self.state = "error",
+            // Réponse valide mais sans fenêtre 5 h ni semaine : compte sans limites affichées.
+            Err(Fail::Unlimited) => self.state = "unlimited",
+            // Trop de requêtes (Claude Code interroge la même API) : on espace, la dernière mesure reste.
+            Err(Fail::Http(429)) => {
+                self.next = now() + 300;
+                if self.last.is_none() {
+                    self.state = "error";
+                }
+            }
+            Err(Fail::Http(_)) => self.state = if self.last.is_some() { "ok" } else { "error" },
         }
     }
 
@@ -151,21 +176,14 @@ fn credentials() -> Option<(String, i64)> {
 
 /// Interroge l'API d'usage. Le jeton passe par l'entrée standard de curl, pas par sa ligne de commande
 /// (visible des autres programmes).
-fn fetch(token: &str) -> Option<(Windows, Option<Model>)> {
-    let mut child = Command::new("curl.exe")
-        .args(["-sS", "--max-time", "10", "-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .ok()?;
-    let config = format!(
-        "url = \"{USAGE_URL}\"\nheader = \"Authorization: Bearer {token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\n"
-    );
-    child.stdin.take()?.write_all(config.as_bytes()).ok()?;
-    let out = child.wait_with_output().ok()?;
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+enum Fail {
+    Unlimited,
+    /// Code HTTP (0 : réseau ou réponse illisible).
+    Http(u16),
+}
+
+fn fetch(token: &str) -> Result<(Windows, Option<Model>), Fail> {
+    let v = request(token).map_err(Fail::Http)?;
     let window = |name: &str| {
         let w = v.get(name)?;
         let used = w.get("utilization").or_else(|| w.get("used_percentage"))?.as_f64()?;
@@ -180,7 +198,40 @@ fn fetch(token: &str) -> Option<(Windows, Option<Model>)> {
             Some(Model { name: name.to_string(), used, resets_at: reset(l) })
         })
     });
-    Some(([window("five_hour")?, window("seven_day")?], model))
+    match (window("five_hour"), window("seven_day")) {
+        (Some(five), Some(week)) => Ok(([five, week], model)),
+        _ if v.get("five_hour").is_some_and(Value::is_null) && v.get("seven_day").is_some_and(Value::is_null) => {
+            Err(Fail::Unlimited)
+        }
+        _ => Err(Fail::Http(0)),
+    }
+}
+
+/// Corps JSON de la réponse, ou le code HTTP en cas d'échec (écrit par curl sur sa sortie d'erreur).
+fn request(token: &str) -> Result<Value, u16> {
+    let mut child = Command::new("curl.exe")
+        .args(["-sS", "--ssl-revoke-best-effort", "--max-time", "10", "-w", "%{stderr}%{http_code}", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|_| 0u16)?;
+    let config = format!(
+        "url = \"{USAGE_URL}\"\nheader = \"Authorization: Bearer {token}\"\nheader = \"anthropic-beta: oauth-2025-04-20\"\n"
+    );
+    child.stdin.take().ok_or(0u16)?.write_all(config.as_bytes()).map_err(|_| 0u16)?;
+    let out = child.wait_with_output().map_err(|_| 0u16)?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    let code = err.trim().rsplit(|c: char| !c.is_ascii_digit()).next().and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
+    if code != 200 {
+        return Err(code);
+    }
+    serde_json::from_slice(&out.stdout).map_err(|_| 0u16)
+}
+
+fn last_file() -> PathBuf {
+    std::env::var("APPDATA").map(PathBuf::from).unwrap_or_default().join("maxbar").join("claude-usage.json")
 }
 
 /// « 2026-12-05T23:00:00.123456+00:00 » -> secondes Unix.
@@ -282,7 +333,7 @@ impl History {
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let mut history = History::load();
-        let mut api = Api::default();
+        let mut api = Api::load();
         loop {
             let mut snap = snapshot();
             api.poll();

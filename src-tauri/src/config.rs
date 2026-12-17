@@ -1,8 +1,18 @@
 //! Configuration utilisateur : %APPDATA%\maxbar\config.json
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+/// Ville choisie pour la météo, avec sa position (pas de nouvelle recherche à chaque fois).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Default)]
+#[serde(default)]
+pub struct Place {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+}
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
@@ -18,8 +28,12 @@ pub struct Config {
     pub show_system: bool,
     pub show_weather: bool,
     pub clock_seconds: bool,
-    /// Ville pour la météo ; vide = position approximative via l'adresse IP.
+    /// Ville pour la météo, partout ; vide = position approximative via l'adresse IP.
     pub weather_city: String,
+    /// Ville choisie par réseau (clé de `network::key` : Wi-Fi, domaine du réseau filaire…). La position IP
+    /// est souvent fausse sur un réseau d'entreprise (sortie Internet ailleurs). Ailleurs, elle reste
+    /// automatique.
+    pub weather_places: BTreeMap<String, Place>,
     /// Opacité du fond de la barre (0 = transparente, 1 = opaque).
     pub opacity: f64,
     /// Icônes de la zone de notification relayées dans maxbar.
@@ -34,7 +48,27 @@ pub struct Config {
     pub win_key: bool,
     /// Recherche web du lanceur : la requête est ajoutée à la fin de l'adresse.
     pub search_url: String,
+    /// Éléments affichés dans la barre, dans l'ordre, entre la flèche des icônes cachées et le réseau :
+    /// `clip`, `snip`, `weather`, `lang`, ou une icône de notification (`tray:<clé>`). Ce qui n'y est pas
+    /// va dans les icônes cachées.
+    pub bar_items: Vec<String>,
+    /// Éléments masqués partout (doublons, icônes inutiles).
+    pub hidden_items: Vec<String>,
+    /// Icônes Windows déjà affichées par maxbar (volume, batterie, réseau) masquées une première fois.
+    pub dupes_hidden: bool,
+    /// Les notifications des applications passent par l'îlot ; les bannières de Windows sont coupées
+    /// (rétablies à la fermeture de maxbar ou si l'option est retirée).
+    pub island_notifications: bool,
+    /// Ne pas déranger : les notifications arrivent sans s'afficher (elles attendent dans le volet de l'horloge).
+    pub quiet: bool,
 }
+
+/// Icônes système de Windows qui doublonnent la barre (volume, alimentation, réseau).
+const WINDOWS_DUPES: [&str; 3] = [
+    "tray:g:7820ae73-23e3-4229-82c1-e41cb67d5b9c",
+    "tray:g:7820ae74-23e3-4229-82c1-e41cb67d5b9c",
+    "tray:g:7820ae76-23e3-4229-82c1-e41cb67d5b9c",
+];
 
 impl Default for Config {
     fn default() -> Self {
@@ -48,6 +82,7 @@ impl Default for Config {
             show_weather: true,
             clock_seconds: false,
             weather_city: String::new(),
+            weather_places: BTreeMap::new(),
             opacity: 0.72,
             tray: true,
             hide_windows_taskbar: true,
@@ -55,6 +90,11 @@ impl Default for Config {
             taskband_imported: false,
             win_key: true,
             search_url: "https://www.google.com/search?q=".into(),
+            bar_items: ["clip", "snip", "weather", "lang"].map(String::from).to_vec(),
+            hidden_items: Vec::new(),
+            dupes_hidden: false,
+            island_notifications: true,
+            quiet: false,
         }
     }
 }
@@ -102,6 +142,14 @@ pub fn load() -> Config {
         None => Config::default(),
     };
     c.height = c.height.clamp(28, 96);
+    if !c.dupes_hidden {
+        for k in WINDOWS_DUPES {
+            if !c.hidden_items.iter().any(|h| h == k) && !c.bar_items.iter().any(|b| b == k) {
+                c.hidden_items.push(k.to_string());
+            }
+        }
+        c.dupes_hidden = true;
+    }
     c.opacity = c.opacity.clamp(0.0, 1.0);
     if !c.taskband_imported {
         // Premier lancement : les épingles par défaut sont remplacées. Sinon on garde celles ajoutées

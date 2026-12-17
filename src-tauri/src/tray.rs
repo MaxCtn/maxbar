@@ -87,6 +87,8 @@ struct Icon {
     image: Option<String>,
     hidden: bool,
     app: String,
+    /// Nom du fichier de l'application (`onedrive.exe`), pour reconnaître l'icône d'un lancement à l'autre.
+    exe: String,
 }
 
 impl Icon {
@@ -96,11 +98,21 @@ impl Icon {
             None => format!("{}-{}", self.hwnd, self.uid),
         }
     }
+
+    /// Clé stable d'un lancement à l'autre (la fenêtre change, pas l'application ni le numéro d'icône) : sert à
+    /// retenir où l'icône est rangée (barre, icônes cachées, masquée).
+    fn key(&self) -> String {
+        match self.guid {
+            Some(g) => format!("g:{g:?}").to_lowercase(),
+            None => format!("{}:{}", self.exe, self.uid),
+        }
+    }
 }
 
 #[derive(Serialize, PartialEq)]
 struct TrayIcon {
     id: String,
+    key: String,
     tip: String,
     icon: String,
     app: String,
@@ -372,13 +384,17 @@ fn text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end]).replace('\r', "").trim().to_string()
 }
 
-fn owner_name(hwnd: isize) -> String {
+/// Nom affiché de l'application propriétaire, et nom de son fichier en minuscules.
+fn owner(hwnd: isize) -> (String, String) {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut c_void), Some(&mut pid)) };
     let exe = tasks::exe_path(pid);
-    sys::file_description(&exe)
-        .or_else(|| std::path::Path::new(&exe).file_stem().map(|s| s.to_string_lossy().to_string()))
-        .unwrap_or_default()
+    let path = std::path::Path::new(&exe);
+    let file = path.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let name = sys::file_description(&exe)
+        .or_else(|| path.file_stem().map(|s| s.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    (name, file)
 }
 
 /// Applique un message Shell_NotifyIcon ; renvoie vrai si l'affichage change.
@@ -400,7 +416,8 @@ fn apply(message: u32, d: &NotifyData) -> bool {
         }
         NIM_ADD | NIM_MODIFY => {
             let p = pos.unwrap_or_else(|| {
-                list.push(Icon { hwnd, uid: d.uid, guid, app: owner_name(hwnd), ..Default::default() });
+                let (app, exe) = owner(hwnd);
+                list.push(Icon { hwnd, uid: d.uid, guid, app, exe, ..Default::default() });
                 list.len() - 1
             });
             let icon = &mut list[p];
@@ -441,6 +458,7 @@ fn publish_icons() {
         .filter_map(|i| {
             Some(TrayIcon {
                 id: i.id(),
+                key: i.key(),
                 tip: if i.tip.is_empty() { i.app.clone() } else { i.tip.clone() },
                 icon: i.image.clone()?,
                 app: i.app.clone(),

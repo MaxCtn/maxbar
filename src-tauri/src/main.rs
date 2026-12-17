@@ -16,6 +16,8 @@ mod quick;
 mod stats;
 mod sys;
 mod tasks;
+mod notifs;
+mod teams;
 mod tray;
 mod watchdog;
 mod weather;
@@ -95,16 +97,16 @@ fn media_control(action: String) {
     media::control(&action);
 }
 
-/// Zones visibles et cliquables en plus de la barre (îlot, panneaux, volet).
+/// Zones visibles et cliquables en plus de la barre (îlot, panneaux, volet), pour la barre qui appelle.
 #[tauri::command]
-fn set_shapes(shapes: Vec<appbar::Shape>) {
-    appbar::set_shapes(shapes);
+fn set_shapes(window: WebviewWindow, shapes: Vec<appbar::Shape>) {
+    appbar::set_shapes(window.label(), shapes);
 }
 
 /// Position des boutons d'apps : point de départ de l'animation de réduction des fenêtres.
 #[tauri::command]
-fn set_dock_rects(buttons: Vec<minrect::Button>) {
-    minrect::set_buttons(buttons);
+fn set_dock_rects(window: WebviewWindow, buttons: Vec<minrect::Button>) {
+    minrect::set_buttons(window.label(), buttons);
 }
 
 #[tauri::command]
@@ -135,6 +137,85 @@ async fn audio_output(id: String) {
 #[tauri::command]
 async fn app_volume(key: String, level: Option<f32>, mute: Option<bool>) {
     audio::set_app(key, level, mute.unwrap_or(false));
+}
+
+/// Villes qui correspondent à une recherche, pour le panneau météo.
+#[tauri::command]
+async fn weather_search(query: String) -> Vec<Value> {
+    tauri::async_runtime::spawn_blocking(move || weather::search(&query)).await.unwrap_or_default()
+}
+
+/// Ville choisie dans le panneau météo, pour le réseau actuel (`null` : position automatique).
+#[tauri::command]
+fn weather_choose(app: AppHandle, place: Option<config::Place>) {
+    update_config(&app, |c| weather::choose(c, place));
+}
+
+/// Notifications : passer par l'îlot (bannières Windows coupées) et « ne pas déranger ».
+#[tauri::command]
+fn notif_settings(app: AppHandle, island: Option<bool>, quiet: Option<bool>) {
+    update_config(&app, |c| {
+        if let Some(on) = island {
+            c.island_notifications = on;
+            notifs::island_changed(on);
+        }
+        if let Some(q) = quiet {
+            c.quiet = q;
+        }
+    });
+}
+
+/// Son de fin de minuteur : celui des rappels de Windows (réglable dans les sons du système).
+#[tauri::command]
+fn chime() {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+    unsafe {
+        if !PlaySoundW(windows::core::w!("Notification.Reminder"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT).as_bool() {
+            let _ = PlaySoundW(windows::core::w!("SystemNotification"), None, SND_ALIAS | SND_ASYNC);
+        }
+    }
+}
+
+/// Minuteur partagé par les barres de tous les écrans (sujet `timer`). `seconds` = 0 l'arrête.
+static TIMER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[tauri::command]
+fn timer_set(app: AppHandle, seconds: f64, label: Option<String>) {
+    if seconds <= 0.0 {
+        publish(&app, "timer", &Value::Null);
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+    let id = TIMER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    publish(&app, "timer", &serde_json::json!({
+        "id": id, "total": seconds * 1000.0, "ends_at": now + seconds * 1000.0, "label": label.unwrap_or_default()
+    }));
+}
+
+/// Pause ou reprise : le temps restant est gardé (`left`), ou une nouvelle fin calculée.
+#[tauri::command]
+fn timer_pause(app: AppHandle, paused: bool, left: f64) {
+    let Some(mut t) = app.try_state::<Store>().and_then(|s| s.0.lock().unwrap().get("timer").cloned()) else { return };
+    if !t.is_object() {
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+    if paused {
+        t["left"] = serde_json::json!(left);
+        t["ends_at"] = Value::Null;
+    } else {
+        t["ends_at"] = serde_json::json!(now + left);
+        t["left"] = Value::Null;
+    }
+    publish(&app, "timer", &t);
+}
+
+/// Rangement de la barre : éléments affichés (dans l'ordre) et éléments masqués.
+#[tauri::command]
+fn set_layout(app: AppHandle, bar: Vec<String>, hidden: Vec<String>) {
+    update_config(&app, |c| {
+        c.bar_items = bar;
+        c.hidden_items = hidden;
+    });
 }
 
 #[tauri::command]
@@ -236,6 +317,7 @@ fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "quit" => {
             minrect::stop();
+            notifs::restore_banners();
             appbar::remove();
             app.exit(0);
         }
@@ -404,6 +486,18 @@ fn main() {
             audio_output,
             app_volume,
             keyboard_layout,
+            weather_search,
+            weather_choose,
+            set_layout,
+            teams::call_shown,
+            teams::call_action,
+            notifs::notif_open,
+            notifs::notif_action,
+            notifs::notif_dismiss,
+            notif_settings,
+            timer_set,
+            timer_pause,
+            chime,
             shortcut,
             task_menu,
             launcher::launcher_apps,
@@ -469,6 +563,8 @@ fn main() {
             if cfg.tray {
                 tray::start(handle.clone());
             }
+            teams::start(handle.clone());
+            notifs::start(handle.clone());
             claude::start(handle);
             if let Some(win) = app.get_webview_window("bar") {
                 setup_webview(&win);
@@ -482,6 +578,7 @@ fn main() {
         .run(|_, event| {
             if let tauri::RunEvent::Exit = event {
                 minrect::stop();
+                notifs::restore_banners();
                 appbar::remove();
             }
         });

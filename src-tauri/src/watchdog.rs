@@ -7,13 +7,14 @@
 //! être visible et que quelqu'un utilise le PC, maxbar se relance. Chaque relance est notée dans
 //! `%APPDATA%\maxbar\watchdog.log`.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, WebviewWindow};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
 use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
@@ -44,7 +45,8 @@ struct Beat {
     progress: Instant,
 }
 
-static BEAT: Mutex<Option<Beat>> = Mutex::new(None);
+/// Dernier battement de chaque barre (étiquette de sa fenêtre).
+static BEATS: Mutex<Option<HashMap<String, Beat>>> = Mutex::new(None);
 static BROWSER_PID: AtomicU32 = AtomicU32::new(0);
 
 /// Process principal de WebView2, à tuer avant la relance.
@@ -53,54 +55,65 @@ pub fn set_browser_pid(pid: u32) {
 }
 
 #[tauri::command]
-pub fn heartbeat(visible: bool, frames: u64) {
+pub fn heartbeat(window: WebviewWindow, visible: bool, frames: u64) {
     let now = Instant::now();
-    let mut beat = BEAT.lock().unwrap();
-    let progress = match beat.as_ref() {
+    let mut guard = BEATS.lock().unwrap();
+    let beats = guard.get_or_insert_with(HashMap::new);
+    let progress = match beats.get(window.label()) {
         Some(b) if b.frames == frames => b.progress,
         _ => now,
     };
-    *beat = Some(Beat { at: now, visible, frames, progress });
+    beats.insert(window.label().to_string(), Beat { at: now, visible, frames, progress });
 }
 
 pub fn start(app: AppHandle) {
     std::thread::spawn(move || {
         let started = Instant::now();
         let mut last_tick = started;
-        // Début de la période surveillée en cours : barre affichée et PC utilisé.
-        let mut watched: Option<Instant> = None;
-        let mut healed: Option<Instant> = None;
+        // Début de la période surveillée en cours, par barre : barre affichée et PC utilisé.
+        let mut watched: HashMap<String, Instant> = HashMap::new();
+        let mut healed: HashMap<String, Instant> = HashMap::new();
         loop {
             std::thread::sleep(TICK);
             let now = Instant::now();
             // Retour de veille : le temps a sauté, on repart de zéro.
             let resumed = now - last_tick > TICK * 5;
             last_tick = now;
-            if resumed || appbar::bar_hidden() || !user_active() || now - started < STARTUP {
-                watched = None;
+            let shown = appbar::shown_labels();
+            if resumed || shown.is_empty() || !user_active() || now - started < STARTUP {
+                watched.clear();
                 continue;
             }
-            let since = *watched.get_or_insert(now);
-            let beat = BEAT.lock().unwrap();
-            let quiet = now - beat.as_ref().map_or(since, |b| b.at.max(since));
-            let frozen = now - beat.as_ref().map_or(since, |b| b.progress.max(since));
-            let visible = beat.as_ref().is_some_and(|b| b.visible);
-            drop(beat);
-            if quiet > NO_BEAT {
-                relaunch(&app, &format!("plus de battement de l'interface depuis {} s", quiet.as_secs()));
-            }
-            if visible && frozen > NO_FRAME {
-                relaunch(&app, &format!("plus aucune image dessinée depuis {} s", frozen.as_secs()));
-            }
-            // La page se croit cachée alors que la barre est affichée : on le lui redit (sans relancer,
-            // Windows la cache aussi quand l'écran est verrouillé).
-            if !visible
-                && now - since > Duration::from_secs(10)
-                && healed.is_none_or(|t| now - t > Duration::from_secs(60))
-            {
-                log("page cachée alors que la barre est affichée : visibilité réaffirmée");
-                appbar::set_webview_visible(true);
-                healed = Some(now);
+            // Une barre cachée (jeu sur son écran, écran débranché) n'est plus surveillée ; elle repart de
+            // zéro quand elle revient.
+            watched.retain(|label, _| shown.contains(label));
+            for label in &shown {
+                let since = *watched.entry(label.clone()).or_insert(now);
+                let (quiet, frozen, visible) = {
+                    let guard = BEATS.lock().unwrap();
+                    let beat = guard.as_ref().and_then(|all| all.get(label));
+                    (
+                        now - beat.map_or(since, |b| b.at.max(since)),
+                        now - beat.map_or(since, |b| b.progress.max(since)),
+                        beat.is_some_and(|b| b.visible),
+                    )
+                };
+                if quiet > NO_BEAT {
+                    relaunch(&app, &format!("{label} : plus de battement de l'interface depuis {} s", quiet.as_secs()));
+                }
+                if visible && frozen > NO_FRAME {
+                    relaunch(&app, &format!("{label} : plus aucune image dessinée depuis {} s", frozen.as_secs()));
+                }
+                // La page se croit cachée alors que la barre est affichée : on le lui redit (sans relancer,
+                // Windows la cache aussi quand l'écran est verrouillé).
+                if !visible
+                    && now - since > Duration::from_secs(10)
+                    && healed.get(label).is_none_or(|t| now - *t > Duration::from_secs(60))
+                {
+                    log(&format!("{label} : page cachée alors que la barre est affichée : visibilité réaffirmée"));
+                    appbar::set_webview_visible(label, true);
+                    healed.insert(label.clone(), now);
+                }
             }
         }
     });
@@ -147,7 +160,7 @@ fn kill_browser() {
     }
 }
 
-fn log(line: &str) {
+pub(crate) fn log(line: &str) {
     let t = unsafe { GetLocalTime() };
     let path = crate::config::path().with_file_name("watchdog.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
