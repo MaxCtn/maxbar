@@ -442,8 +442,9 @@ fn execute(verb: &str, file: &str, params: Option<&str>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn launcher_launch(id: String, admin: bool) -> Result<(), String> {
+pub async fn launcher_launch(window: tauri::WebviewWindow, id: String, admin: bool) -> Result<(), String> {
     let path = app_path(&id)?;
+    crate::follow(&window, &id);
     record_use(&id);
     let uri = format!("shell:AppsFolder\\{id}");
     // « Exécuter en tant qu'administrateur » vise l'exe lui-même quand on le connaît.

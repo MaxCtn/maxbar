@@ -106,9 +106,18 @@ fn thumbs_hide(window: WebviewWindow) {
 }
 
 #[tauri::command]
-fn launch(path: String) {
+fn launch(window: WebviewWindow, path: String) {
     if !path.is_empty() {
+        follow(&window, &path);
         sys::open(&path);
+    }
+}
+
+/// Ce qu'on ouvre depuis une barre s'ouvre sur son écran.
+pub fn follow(window: &WebviewWindow, target: &str) {
+    if let Some((bar, _)) = appbar::bar_window(window.label()) {
+        let t = target.trim_start_matches(|c: char| c == '"' || c.is_whitespace()).to_ascii_lowercase();
+        tasks::follow(bar, t.starts_with("ms-settings:"));
     }
 }
 
@@ -246,7 +255,10 @@ fn keyboard_layout(id: isize) {
 /// Raccourcis du shell Windows sans équivalent maxbar (menu système, notifications, bureau...).
 /// Les touches injectées échappent au hook de `winkey` et gardent leur comportement natif.
 #[tauri::command]
-fn shortcut(name: String) {
+fn shortcut(window: WebviewWindow, name: String) {
+    if matches!(name.as_str(), "settings" | "sound" | "mixer" | "keyboard" | "taskmgr") {
+        follow(&window, if name == "taskmgr" { "" } else { "ms-settings:" });
+    }
     let keys: &[VIRTUAL_KEY] = match name.as_str() {
         "power" => &[VK_LWIN, VK_X],
         "notifications" => &[VK_LWIN, VK_N],
@@ -300,7 +312,8 @@ async fn app_extra(hwnds: Vec<isize>) -> Value {
 
 /// Win+R : exécute une commande comme la boîte « Exécuter ».
 #[tauri::command]
-async fn run_command(cmd: String) -> Result<(), String> {
+async fn run_command(window: WebviewWindow, cmd: String) -> Result<(), String> {
+    follow(&window, &cmd);
     tauri::async_runtime::spawn_blocking(move || sys::run(&cmd)).await.map_err(|e| e.to_string())?
 }
 

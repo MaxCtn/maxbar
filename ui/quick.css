@@ -230,11 +230,11 @@
 .pop-quick .q-pw.armed .q-pw-ico { animation: q-nudge 0.4s var(--bounce); }
 
 /* ---------- mouvements ---------- */
-.pop-quick.entering .q-sec { animation: q-rise 0.5s var(--spring) both; animation-delay: calc(var(--i, 0) * 45ms + 30ms); }
-.pop-quick.entering .q-tile { animation: q-pop 0.4s var(--bounce) both; animation-delay: calc(var(--i, 0) * 22ms + 120ms); }
+.pop-quick.entering .q-sec { animation: q-rise 0.38s var(--out) both; animation-delay: calc(var(--i, 0) * 30ms + 30ms); }
+.pop-quick.entering .q-tile { animation: q-pop 0.32s var(--out) both; animation-delay: calc(var(--i, 0) * 16ms + 70ms); }
 .pop-quick .reveal > * { animation: q-rise 0.4s var(--spring) both; animation-delay: calc(var(--i, 0) * 35ms); }
-@keyframes q-rise { from { opacity: 0; transform: translateY(10px); } }
-@keyframes q-pop { from { opacity: 0; transform: scale(0.82); } }
+@keyframes q-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes q-pop { from { opacity: 0; transform: scale(0.9); } }
 @keyframes q-blink { 50% { opacity: 0.45; } }
 @keyframes q-nudge { 30% { transform: translateX(-2px); } 60% { transform: translateX(2px); } }
 

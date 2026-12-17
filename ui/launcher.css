@@ -319,11 +319,12 @@
 .pop-launcher .lx-mi svg { width: 15px; height: 15px; flex: none; color: var(--muted); }
 
 /* ---------- entrée échelonnée (ouverture seulement) ---------- */
+/* Ouvert souvent au clavier : un mouvement court, à peine décalé. */
 .pop.pop-launcher.entering .lx-anim {
-  animation: lx-rise 0.5s var(--spring) both;
-  animation-delay: calc(var(--i, 0) * 22ms + 40ms);
+  animation: lx-rise 0.3s var(--out) both;
+  animation-delay: calc(var(--i, 0) * 12ms + 20ms);
 }
-@keyframes lx-rise { from { opacity: 0; transform: translateY(8px); } }
+@keyframes lx-rise { from { opacity: 0; transform: translateY(5px); } }
 
 /* style.css coupe déjà animations et transitions ; on retire aussi les décalages de départ. */
 @media (prefers-reduced-motion: reduce) {

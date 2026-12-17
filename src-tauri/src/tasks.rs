@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::pins::APPS;
@@ -28,7 +28,7 @@ use windows::Win32::System::Threading::{
     PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MENU};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -576,6 +576,15 @@ unsafe fn foreground(h: HWND) {
 /// Amène une fenêtre sur l'écran de la barre `bar` et la met devant : même place dans la zone de travail
 /// (resserrée si elle ne tient pas), toujours agrandie si elle l'était. Une fenêtre réduite revient ouverte.
 pub fn bring_to(hwnd: isize, bar: HWND) {
+    if move_to(hwnd, bar) {
+        unsafe { foreground(HWND(hwnd as *mut c_void)) }
+    } else {
+        activate(hwnd);
+    }
+}
+
+/// Le déplacement de `bring_to`, sans la mettre devant. Faux si elle y est déjà (ou illisible) : rien n'a bougé.
+fn move_to(hwnd: isize, bar: HWND) -> bool {
     let h = HWND(hwnd as *mut c_void);
     unsafe {
         let work = |m: HMONITOR| {
@@ -586,9 +595,9 @@ pub fn bring_to(hwnd: isize, bar: HWND) {
         let src = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         let dst = MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST);
         let mut wp = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
-        let (Some(sw), Some(dw)) = (work(src), work(dst)) else { return activate(hwnd) };
+        let (Some(sw), Some(dw)) = (work(src), work(dst)) else { return false };
         if src == dst || GetWindowPlacement(h, &mut wp).is_err() {
-            return activate(hwnd);
+            return false;
         }
         // rcNormalPosition est en coordonnées de l'espace de travail (origine : zone de travail de l'écran
         // principal) : seuls les écarts comptent, sauf pour borner à la zone de travail d'arrivée.
@@ -613,8 +622,95 @@ pub fn bring_to(hwnd: isize, bar: HWND) {
         if maximized {
             let _ = ShowWindow(h, SW_MAXIMIZE);
         }
-        foreground(h);
+        true
     }
+}
+
+/// Fenêtre attendue après un lancement depuis une barre : elle s'ouvre sur l'écran de cette barre.
+/// Sans ça, Windows rouvre chaque app (les Paramètres en tête) là où elle était la dernière fois.
+struct Follow {
+    bar: isize,
+    /// Fenêtre active au moment du lancement : jamais déplacée (le focus peut lui revenir tout seul).
+    prev: isize,
+    since: Instant,
+    /// Lien vers les Paramètres : seule leur fenêtre compte, déjà ouverte ou non, et elle s'ouvre agrandie.
+    settings: bool,
+    /// App lancée : le processus de sa première fenêtre (écran de démarrage puis fenêtre principale).
+    pid: u32,
+    moved: Vec<isize>,
+}
+static FOLLOW: Mutex<Option<Follow>> = Mutex::new(None);
+const FOLLOW_FOR: Duration = Duration::from_secs(8);
+
+/// Lancement depuis la barre `bar` : les fenêtres de l'app qui passent au premier plan dans les 8 s
+/// viennent sur l'écran de cette barre.
+pub fn follow(bar: HWND, settings: bool) {
+    let prev = ACTIVE.load(Relaxed);
+    *FOLLOW.lock().unwrap() = Some(Follow { bar: bar.0 as isize, prev, since: Instant::now(), settings, pid: 0, moved: Vec::new() });
+}
+
+/// Appelée par le hook à chaque changement de premier plan : rapide, le reste se fait à part.
+fn followed(h: HWND) {
+    let hw = h.0 as isize;
+    let (bar, settings) = {
+        let mut slot = FOLLOW.lock().unwrap();
+        let Some(f) = slot.as_mut() else { return };
+        if f.since.elapsed() > FOLLOW_FOR {
+            *slot = None;
+            return;
+        }
+        if f.moved.contains(&hw) || appbar::is_bar(h) {
+            return;
+        }
+        // Une fenêtre choisie à la souris entre-temps n'est pas celle qu'on attend.
+        if !f.settings && (hw == f.prev || unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0) {
+            return;
+        }
+        f.moved.push(hw);
+        (f.bar, f.settings)
+    };
+    std::thread::spawn(move || {
+        let (h, b) = (HWND(hw as *mut c_void), HWND(bar as *mut c_void));
+        // Les Paramètres (et les apps du Store) passent au premier plan avant d'avoir un titre et leur
+        // vrai processus : on attend qu'ils soient reconnaissables, 2 s au plus.
+        let mut found = false;
+        for _ in 0..25 {
+            std::thread::sleep(Duration::from_millis(80));
+            if !unsafe { is_task(h) } {
+                continue;
+            }
+            let pid = unsafe { real_pid(h) };
+            if settings {
+                if !exe_path(pid).to_lowercase().ends_with("\\systemsettings.exe") {
+                    continue;
+                }
+            } else {
+                // App lancée : ses fenêtres suivantes (écran de démarrage puis fenêtre principale) seulement.
+                let mut slot = FOLLOW.lock().unwrap();
+                let Some(f) = slot.as_mut() else { return };
+                if f.pid != 0 && f.pid != pid {
+                    return;
+                }
+                f.pid = pid;
+            }
+            found = true;
+            break;
+        }
+        if !found {
+            return;
+        }
+        // L'app finit parfois de se placer juste après son apparition : on vérifie une seconde fois.
+        for wait in [0, 450] {
+            std::thread::sleep(Duration::from_millis(wait));
+            unsafe {
+                // Jamais `bring_to` ici : sur le bon écran, son repli `activate` réduirait la fenêtre active.
+                move_to(hw, b);
+                if settings && !IsZoomed(h).as_bool() {
+                    let _ = ShowWindow(h, SW_MAXIMIZE);
+                }
+            }
+        }
+    });
 }
 
 /// Menu d'une app du dock : réduit une fenêtre, ou la rouvre et la met devant.
@@ -689,7 +785,10 @@ unsafe extern "system" fn on_event(
         return;
     }
     match event {
-        EVENT_SYSTEM_FOREGROUND => appbar::on_foreground(h),
+        EVENT_SYSTEM_FOREGROUND => {
+            appbar::on_foreground(h);
+            followed(h);
+        }
         EVENT_OBJECT_SHOW | EVENT_SYSTEM_MOVESIZEEND => appbar::keep_clear(h),
         _ => {}
     }

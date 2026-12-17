@@ -23,7 +23,11 @@ const root = $('root');
 const HISTORY = 90; // 3 min d'historique à 2 s
 const hist = { cpu: [], ram: [], gpu: [] };
 /** Marge de région autour des surfaces flottantes, pour leur ombre (fenêtre transparente). */
-const SHADOW = 22;
+// Marge des zones visibles autour d'un élément flottant : son ombre (--shadow, 28 px de flou décalés de
+// 10 px vers le bas) y tient en entier. Plus serrée, la fenêtre la coupait net en un rectangle gris.
+const PAD = { x: 30, top: 20, bottom: 40 };
+const MOTION = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ================================================================= utilitaires
@@ -237,8 +241,11 @@ function applyGeometry() {
 // Régions : la fenêtre couvre l'écran, seules ces zones (et la barre) sont visibles et cliquables.
 const shapes = new Map();
 let shapesKey = '';
+function padded(x, y, w, hh) {
+  return { x: x - PAD.x, y: y - PAD.top, w: w + PAD.x * 2, h: hh + PAD.top + PAD.bottom, r: 0 };
+}
 function rectOf(el) {
-  return { x: el.offsetLeft - SHADOW, y: el.offsetTop - SHADOW, w: el.offsetWidth + SHADOW * 2, h: el.offsetHeight + SHADOW * 2, r: 0 };
+  return padded(el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight);
 }
 function setShape(name, rect) {
   if (rect) shapes.set(name, rect);
@@ -329,7 +336,14 @@ function appButton(item) {
   el.querySelector('.dot').hidden = true;
   const count = el.querySelector('.count');
   count.hidden = n < 1;
-  count.textContent = n > 9 ? '9+' : String(n);
+  const txt = n > 9 ? '9+' : String(n);
+  if (count.textContent !== txt) {
+    const was = count.textContent;
+    count.textContent = txt;
+    if (MOTION && was && n > 0) {
+      count.animate([{ transform: 'translateX(-50%) scale(1.45)' }, { transform: 'translateX(-50%) scale(1)' }], { duration: 340, easing: EASE_OUT });
+    }
+  }
   const label = n === 0 ? name : n === 1 ? `${name} — ${item.wins[0].title}` : `${name} — ${n} fenêtres`;
   // Une app ouverte montre ses aperçus au survol : pas de bulle d'aide par-dessus.
   el.title = n === 0 ? label : '';
@@ -341,14 +355,45 @@ function renderDock() {
   const { head, tail } = dockModel();
   const dock = $('dock');
   const nodes = [...head.map(appButton)];
-  if (head.length && tail.length) nodes.push(dock.querySelector('.sep') || h('span', { class: 'sep' }));
+  if (head.length && tail.length) nodes.push(dock.querySelector('.sep:not(.leaving)') || h('span', { class: 'sep' }));
   nodes.push(...tail.map(appButton));
   const keep = new Set(nodes);
-  for (const [k, el] of dockEls) if (!keep.has(el)) { el.remove(); dockEls.delete(k); }
-  nodes.forEach((node, i) => { if (dock.children[i] !== node) dock.insertBefore(node, dock.children[i] || null); });
-  while (dock.children.length > nodes.length) dock.lastChild.remove();
+  const live = () => [...dock.children].filter((c) => !c._leaving);
+  // Place visible de chaque icône avant le changement (animation en cours comprise).
+  const animate = MOTION && dockReady;
+  const before = new Map();
+  if (animate) for (const c of live()) before.set(c, c.getBoundingClientRect().left);
+  for (const [k, el] of dockEls) if (!keep.has(el)) dockEls.delete(k);
+  for (const c of live()) if (!keep.has(c)) leaveDock(c, animate);
+  nodes.forEach((node, i) => { const cur = live(); if (cur[i] !== node) dock.insertBefore(node, cur[i] || null); });
+  if (animate) {
+    for (const c of nodes) c._slide?.cancel();
+    for (const c of nodes) {
+      const x0 = before.get(c);
+      if (x0 == null) continue;
+      const dx = x0 - c.getBoundingClientRect().left;
+      if (Math.abs(dx) < 0.5) continue;
+      c._slide = c.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 380, easing: EASE_OUT });
+    }
+  }
   dockReady = true;
   reportDock();
+}
+
+/** Icône qui quitte le dock : sortie du flux à sa place, elle se replie pendant que les autres glissent. */
+function leaveDock(el, animate) {
+  el._slide?.cancel();
+  if (!animate) return el.remove();
+  const dock = $('dock');
+  const r = el.getBoundingClientRect();
+  const d = dock.getBoundingClientRect();
+  el._leaving = true;
+  el.classList.remove('enter', 'open');
+  el.classList.add('leaving');
+  el.style.left = `${r.left - d.left + dock.scrollLeft - dock.clientLeft}px`;
+  el.style.top = `${r.top - d.top - dock.clientTop}px`;
+  el.animate([{ opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(0.55)' }], { duration: 220, easing: EASE_OUT, fill: 'forwards' })
+    .finished.then(() => el.remove(), () => el.remove());
 }
 
 // Position des boutons, envoyée au système : les fenêtres se réduisent vers leur icône et en ressortent.
@@ -768,7 +813,7 @@ function layoutIsland() {
   el.style.borderRadius = `${mode === 'full' ? 30 : mode === 'alert' && hh > ch + 8 ? 24 : hh / 2}px`;
   clearTimeout(island.shapeTimer);
   if (mode === 'full' || mode === 'call' || mode === 'alert') {
-    const grow = setShape('island', { x: left - SHADOW, y: top - SHADOW, w: w + SHADOW * 2, h: hh + SHADOW * 2 + 12, r: 0 });
+    const grow = setShape('island', padded(left, top, w, hh + 12));
     if (mode === 'full') tickMedia();
     // Teams ne range sa propre fenêtre qu'une fois l'appel réellement affiché ici.
     if (mode === 'call' && S.call && island.callAcked !== S.call.id) {
@@ -2533,11 +2578,17 @@ async function openPop(name, anchor) {
   const el = $('panel');
   if (pop.anchor) pop.anchor.classList.remove('open');
   clearTimeout(pop.timer);
+  if (el.classList.contains('open') || el.inert) {
+    el.classList.add('instant');
+    el.classList.remove('open', 'entering');
+    void el.offsetWidth;
+  }
   pop.name = name;
   pop.anchor = anchor;
   anchor.classList.add('open');
   el.classList.remove('open');
   el.className = `pop pop-${name}`;
+  void el.offsetWidth;
   el.inert = false;
   POP_HOOKS[name]?.prepare?.();
   renderPop();
@@ -2546,7 +2597,7 @@ async function openPop(name, anchor) {
     // Animation des éléments à l'ouverture uniquement, pas à chaque mise à jour.
     requestAnimationFrame(() => el.classList.add('open', 'entering'));
     clearTimeout(pop.enterTimer);
-    pop.enterTimer = setTimeout(() => el.classList.remove('entering'), 900);
+    pop.enterTimer = setTimeout(() => el.classList.remove('entering'), 700);
     POP_HOOKS[name]?.open?.();
   }
 }
