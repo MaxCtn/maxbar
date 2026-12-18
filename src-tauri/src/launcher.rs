@@ -403,6 +403,11 @@ pub async fn launcher_apps() -> Vec<App> {
     lock(&INDEX).apps.clone()
 }
 
+/// Identifiants des applications installées (menu Démarrer).
+pub fn app_ids() -> Vec<String> {
+    lock(&INDEX).apps.iter().map(|a| a.id.clone()).collect()
+}
+
 /// Appelée à chaque ouverture du lanceur : réindexe en arrière-plan si l'index a vieilli.
 #[tauri::command]
 pub fn launcher_refresh() {

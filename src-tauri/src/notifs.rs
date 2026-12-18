@@ -9,15 +9,19 @@
 //! (`ShowBanner = 0`, réglage utilisateur, sans droits admin). Les applications coupées par maxbar sont
 //! notées dans `%APPDATA%\maxbar\banners.json` et rétablies à la fermeture ou si l'option est retirée.
 //!
+//! Les messages Teams n'y sont pas (Teams les affiche dans ses propres fenêtres) : teams.rs les lit et les
+//! ajoute ici, avec des numéros négatifs.
+//!
 //! Le même fil surveille le micro et la caméra (registre `CapabilityAccessManager`) : sujet `privacy`.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
+use std::thread::Thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
@@ -28,8 +32,8 @@ use windows::Win32::Foundation::{ERROR_SUCCESS, HMODULE};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteKeyW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    RegQueryInfoKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, RRF_RT_REG_DWORD, RRF_RT_REG_QWORD,
 };
 
 use crate::{icons, publish, sys, ConfigState};
@@ -38,12 +42,30 @@ const TICK: Duration = Duration::from_millis(500);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
 const CONSENT: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
-/// Messageries dont la première notification ne doit pas déjà passer en bannière.
-const MESSAGING: [&str; 7] =
-    ["MSTeams_", "Microsoft.OutlookForWindows_", "Microsoft.Office.", "Microsoft.YourPhone_", "5319275A.WhatsApp", "Slack", "Discord"];
+/// Sécurité et gestion du PC (antivirus, Intune, Centre logiciel, VPN) : maxbar n'y touche pas. Leur bannière
+/// reste celle de Windows, avec ses boutons, et l'îlot ne la double pas.
+const KEEP_BANNER: [&str; 6] = [
+    "Windows.Defender",
+    "Microsoft.SecHealthUI_",
+    "Microsoft.Management.Clients.",
+    "Microsoft.SoftwareCenter.",
+    "TrendMicro.",
+    "Pulse Secure.",
+];
+const TEAMS: &str = "MSTeams_8wekyb3d8bbwe!MSTeams";
+/// Messages Teams gardés dans le volet.
+const TEAMS_MAX: usize = 20;
+/// Windows garde une notification trois jours : au-delà, inutile de retenir qu'elle a été retirée.
+const DISMISSED_MS: i64 = 7 * 24 * 3600 * 1000;
 
-/// Notifications retirées dans maxbar (le centre de notifications de Windows les garde).
-static DISMISSED: Mutex<Option<HashSet<i64>>> = Mutex::new(None);
+/// Notifications retirées dans maxbar : numéro et arrivée. Le centre de notifications de Windows les garde,
+/// d'où `%APPDATA%\maxbar\dismissed.json` : sans lui, elles reviendraient toutes au redémarrage.
+static DISMISSED: Mutex<Option<HashSet<(i64, i64)>>> = Mutex::new(None);
+/// Messages Teams en cours, du plus récent au plus ancien.
+static TEAMS_ITEMS: Mutex<Vec<Item>> = Mutex::new(Vec::new());
+static TEAMS_ID: AtomicI64 = AtomicI64::new(0);
+/// Fil de lecture, réveillé pour publier tout de suite.
+static READER: OnceLock<Thread> = OnceLock::new();
 /// Liste à republier (une notification retirée, l'option changée).
 static DIRTY: AtomicBool = AtomicBool::new(false);
 /// Bannières à revoir (option changée).
@@ -63,6 +85,8 @@ struct Item {
     time: i64,
     /// Rappel, alarme, urgent : reste dans l'îlot jusqu'à ce qu'on le retire.
     sticky: bool,
+    /// Windows affiche sa propre bannière : pas d'alerte dans l'îlot, seulement dans le volet.
+    native: bool,
     /// Boutons qui ouvrent une adresse (les autres passent par l'application, hors de portée).
     actions: Vec<String>,
     #[serde(skip)]
@@ -87,6 +111,7 @@ type ColIntFn = unsafe extern "C" fn(*mut c_void, i32) -> i32;
 type BusyFn = unsafe extern "C" fn(*mut c_void, i32) -> i32;
 
 const SQLITE_ROW: i32 = 100;
+const SQLITE_DONE: i32 = 101;
 const SQLITE_OPEN_READONLY: i32 = 0x1;
 
 struct Lite {
@@ -171,7 +196,7 @@ impl Db {
         Some(Self { lite, db })
     }
 
-    /// Exécute une requête ; `false` si elle échoue (base remplacée, verrouillée).
+    /// Exécute une requête ; `false` si elle échoue ou s'arrête en route (base remplacée, verrouillée).
     fn query(&self, sql: &str, mut each: impl FnMut(&Row)) -> bool {
         let c = format!("{sql}\0");
         let mut stmt = std::ptr::null_mut();
@@ -180,12 +205,15 @@ impl Db {
                 return false;
             }
             let row = Row { lite: self.lite, stmt };
-            while (self.lite.step)(stmt) == SQLITE_ROW {
-                each(&row);
-            }
+            let end = loop {
+                match (self.lite.step)(stmt) {
+                    SQLITE_ROW => each(&row),
+                    code => break code,
+                }
+            };
             (self.lite.finalize)(stmt);
+            end == SQLITE_DONE
         }
-        true
     }
 }
 
@@ -557,7 +585,43 @@ fn subkeys(key: &str) -> Vec<String> {
     out
 }
 
+/// Clé sans valeur ni sous-clé.
+fn empty_key(key: &[u16]) -> bool {
+    unsafe {
+        let mut h = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), None, KEY_READ, &mut h) != ERROR_SUCCESS {
+            return false;
+        }
+        let (mut keys, mut values) = (1u32, 1u32);
+        let r = RegQueryInfoKeyW(
+            h, None, None, None, Some(&mut keys), None, None, Some(&mut values), None, None, None, None,
+        );
+        let _ = RegCloseKey(h);
+        r == ERROR_SUCCESS && keys == 0 && values == 0
+    }
+}
+
 // ======================================================================= bannières de Windows
+/// Applications à couper avant même leur première notification, sinon celle-ci s'affiche deux fois (bannière
+/// et îlot) : celles qui ont déjà notifié, celles du menu Démarrer, et les programmes de bureau connus du
+/// centre de notifications. Les messages du système (Bluetooth, lecture automatique…) attendent d'en avoir
+/// envoyé un : leurs boutons ne marchent que dans la bannière.
+fn banner_apps(db: &Db) -> Vec<String> {
+    // « {…} » et « C: » : dossiers des identifiants du genre « {…}\programme.exe », pas des applications.
+    let mut list: Vec<String> =
+        subkeys(SETTINGS).into_iter().filter(|s| !s.starts_with('{') && !s.ends_with(':')).collect();
+    list.extend(crate::launcher::app_ids().into_iter().filter(|id| {
+        // Identifiant fabriqué par Windows pour un raccourci (programme, page web) : il ne notifie pas.
+        !id.contains('\\') && !id.contains("://") && !id.starts_with("Microsoft.AutoGenerated.")
+    }));
+    db.query("select PrimaryId from NotificationHandler where HandlerType = 'app:desktop'", |r| list.push(r.text(0)));
+    list
+}
+
+fn keeps_banner(aumid: &str) -> bool {
+    KEEP_BANNER.iter().any(|k| aumid.starts_with(k))
+}
+
 fn banners_file() -> std::path::PathBuf {
     crate::config::path().with_file_name("banners.json")
 }
@@ -576,12 +640,21 @@ static BANNER_LOCK: Mutex<()> = Mutex::new(());
 fn banners_off(aumids: impl IntoIterator<Item = String>) {
     let _g = BANNER_LOCK.lock().unwrap();
     let mut list = banners_load();
-    let before = list.len();
+    let before = list.clone();
+    // Coupées par une version précédente.
+    list.retain(|a| {
+        let keep = keeps_banner(a);
+        if keep {
+            banner_on(a);
+        }
+        !keep
+    });
     for a in aumids {
-        if a.is_empty() || list.contains(&a) {
+        if a.is_empty() || keeps_banner(&a) || list.contains(&a) {
             continue;
         }
         let key = format!(r"{SETTINGS}\{a}");
+        // Déjà coupée : par l'utilisateur.
         if reg_dword(&key, "ShowBanner") == Some(0) {
             continue;
         }
@@ -589,22 +662,31 @@ fn banners_off(aumids: impl IntoIterator<Item = String>) {
             list.push(a);
         }
     }
-    if list.len() != before {
+    if list != before {
         banners_save(&list);
+    }
+}
+
+/// Rétablit la bannière d'une application.
+fn banner_on(aumid: &str) {
+    let path = format!(r"{SETTINGS}\{aumid}");
+    if reg_dword(&path, "ShowBanner") != Some(0) {
+        return;
+    }
+    let key = wide(&path);
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), w!("ShowBanner"));
+        // Clé créée par maxbar pour une application qui n'a encore rien notifié : rien à laisser.
+        if empty_key(&key) {
+            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()));
+        }
     }
 }
 
 /// Rétablit les bannières coupées par maxbar (fermeture, option retirée).
 pub fn restore_banners() {
     let _g = BANNER_LOCK.lock().unwrap();
-    for a in banners_load() {
-        let key = wide(&format!(r"{SETTINGS}\{a}"));
-        if reg_dword(&format!(r"{SETTINGS}\{a}"), "ShowBanner") == Some(0) {
-            unsafe {
-                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), w!("ShowBanner"));
-            }
-        }
-    }
+    banners_load().iter().for_each(|a| banner_on(a));
     banners_save(&[]);
 }
 
@@ -676,107 +758,120 @@ fn filetime_ms(ft: i64) -> i64 {
 }
 
 // ======================================================================= fil de lecture
-fn island_on(app: &AppHandle) -> bool {
+pub fn island_on(app: &AppHandle) -> bool {
     app.state::<ConfigState>().0.lock().unwrap().island_notifications
 }
 
+/// Notification telle que Windows la range : numéro, application, XML, arrivée (FILETIME).
+type Raw = (i64, String, String, i64);
+
+/// Notifications de Windows, de la plus récente à la plus ancienne. None si la lecture a échoué : publier une
+/// liste vide ou coupée ferait passer toutes les notifications pour retirées, puis pour nouvelles.
+fn read_rows(db: &Db) -> Option<Vec<Raw>> {
+    let mut rows = Vec::new();
+    db.query(
+        "select n.Id, h.PrimaryId, n.Payload, n.ArrivalTime from Notification n \
+         join NotificationHandler h on h.RecordId = n.HandlerId \
+         where n.Type = 'toast' order by n.Id desc limit 40",
+        |r| rows.push((r.int(0), r.text(1), r.text(2), r.int(3))),
+    )
+    .then_some(rows)
+}
+
 pub fn start(app: AppHandle) {
-    let _ = std::thread::Builder::new().name("notifications".into()).spawn(move || {
+    *DISMISSED.lock().unwrap() = Some(dismissed_load());
+    let thread = std::thread::Builder::new().name("notifications".into()).spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let lite: Option<&'static Lite> = Lite::load().map(|l| &*Box::leak(Box::new(l)));
         let mut db: Option<Db> = None;
-        let mut sig = (-1i64, -1i64);
+        let mut sig = (-1i64, -1i64, -1i64);
+        let mut rows: Vec<Raw> = Vec::new();
         let mut apps: HashMap<String, App> = HashMap::new();
         let mut images: HashMap<String, Option<String>> = HashMap::new();
-        let mut parsed: HashMap<i64, Item> = HashMap::new();
+        // Notifications déjà lues. Windows peut redonner un numéro : l'arrivée fait partie de la clé.
+        let mut parsed: HashMap<(i64, i64), Option<Item>> = HashMap::new();
         let mut privacy = String::new();
         let mut tick = 0u64;
         loop {
+            let mut changed = DIRTY.swap(false, Relaxed) | teams_seen();
             if let Some(lite) = lite {
                 if db.is_none() {
                     db = Db::open(lite);
                 }
-                // Signature de la table : nouvelle notification ou notification retirée de Windows.
+                // Signature de la table : notification arrivée, remplacée ou retirée de Windows.
                 let mut now = None;
+                let mut ok = true;
                 if let Some(d) = &db {
-                    let ok = d.query("select ifnull(max(Id), 0), count(*) from Notification where Type = 'toast'", |r| {
-                        now = Some((r.int(0), r.int(1)));
-                    });
-                    if !ok {
-                        db = None;
-                    }
-                }
-                let banners = BANNERS.swap(false, Relaxed);
-                if let (Some(d), Some(s)) = (&db, now) {
-                    if s != sig || DIRTY.swap(false, Relaxed) || banners {
-                        sig = s;
-                        let mut rows: Vec<(i64, String, String, i64)> = Vec::new();
-                        d.query(
-                            "select n.Id, h.PrimaryId, n.Payload, n.ArrivalTime from Notification n \
-                             join NotificationHandler h on h.RecordId = n.HandlerId \
-                             where n.Type = 'toast' order by n.Id desc limit 40",
-                            |r| rows.push((r.int(0), r.text(1), r.text(2), r.int(3))),
-                        );
-                        if island_on(&app) {
-                            let mut aumids: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
-                            if banners {
-                                // Applications qui ont déjà notifié (clé créée par Windows) et messageries.
-                                aumids.extend(subkeys(SETTINGS));
-                                d.query("select PrimaryId from NotificationHandler", |r| {
-                                    let id = r.text(0);
-                                    if MESSAGING.iter().any(|m| id.starts_with(m)) {
-                                        aumids.push(id);
-                                    }
-                                });
-                            }
-                            banners_off(aumids);
-                        }
-                        let dismissed = DISMISSED.lock().unwrap().clone().unwrap_or_default();
-                        let mut items = Vec::new();
-                        for (id, aumid, payload, arrival) in rows {
-                            if dismissed.contains(&id) {
-                                continue;
-                            }
-                            if !parsed.contains_key(&id) {
-                                let p = parse(&payload);
-                                if p.call || (p.title.is_empty() && p.body.is_empty()) {
-                                    continue;
+                    ok = d.query(
+                        "select ifnull(max(Id), 0), count(*), ifnull(max(ArrivalTime), 0) from Notification where Type = 'toast'",
+                        |r| now = Some((r.int(0), r.int(1), r.int(2))),
+                    );
+                    if let Some(s) = now.filter(|s| ok && *s != sig) {
+                        match read_rows(d) {
+                            Some(list) => {
+                                (sig, rows, changed) = (s, list, true);
+                                if island_on(&app) {
+                                    banners_off(rows.iter().map(|r| r.1.clone()));
                                 }
-                                let img = p.image.as_ref().and_then(|src| {
-                                    images.entry(src.clone()).or_insert_with(|| image(src, &aumid)).clone()
-                                });
-                                parsed.insert(
-                                    id,
-                                    Item {
-                                        id,
-                                        app: aumid.clone(),
-                                        title: p.title,
-                                        body: p.body,
-                                        attribution: p.attribution,
-                                        image: img,
-                                        time: filetime_ms(arrival),
-                                        sticky: p.sticky,
-                                        actions: p.actions.iter().map(|a| a.0.clone()).collect(),
-                                        url: p.url,
-                                        action_urls: p.actions.into_iter().map(|a| a.1).collect(),
-                                    },
-                                );
                             }
-                            apps.entry(aumid.clone()).or_insert_with(|| app_info(&aumid));
-                            items.push(parsed[&id].clone());
+                            None => ok = false,
                         }
-                        parsed.retain(|id, _| items.iter().any(|i| i.id == *id));
-                        if images.len() > 200 {
-                            images.clear();
-                        }
-                        let used: HashMap<&String, &App> =
-                            apps.iter().filter(|(k, _)| items.iter().any(|i| &i.app == *k)).collect();
-                        publish(&app, "notifications", &json!({ "items": items, "apps": used }));
-                        *ITEMS.lock().unwrap() = items;
+                    }
+                    if ok && BANNERS.swap(false, Relaxed) && island_on(&app) {
+                        banners_off(banner_apps(d));
                     }
                 }
+                // Base illisible pour l'instant : on garde ce qu'on savait et on la rouvre au prochain tour.
+                if !ok {
+                    db = None;
+                }
+            }
+            if changed {
+                let dismissed = DISMISSED.lock().unwrap().clone().unwrap_or_default();
+                parsed.retain(|key, _| rows.iter().any(|r| (r.0, r.3) == *key));
+                let mut items = TEAMS_ITEMS.lock().unwrap().clone();
+                for (id, aumid, payload, arrival) in &rows {
+                    if dismissed.contains(&(*id, filetime_ms(*arrival))) {
+                        continue;
+                    }
+                    let item = parsed.entry((*id, *arrival)).or_insert_with(|| {
+                        let p = parse(payload);
+                        // Appels Teams : teams.rs les montre, avec décrocher et refuser.
+                        if (p.call && aumid.starts_with("MSTeams_")) || (p.title.is_empty() && p.body.is_empty()) {
+                            return None;
+                        }
+                        let img =
+                            p.image.as_ref().and_then(|src| images.entry(src.clone()).or_insert_with(|| image(src, aumid)).clone());
+                        Some(Item {
+                            id: *id,
+                            app: aumid.clone(),
+                            title: p.title,
+                            body: p.body,
+                            attribution: p.attribution,
+                            image: img,
+                            time: filetime_ms(*arrival),
+                            // Un appel (WhatsApp, téléphone…) reste affiché tant qu'il sonne : Windows le retire ensuite.
+                            sticky: p.sticky || p.call,
+                            native: keeps_banner(aumid),
+                            actions: p.actions.iter().map(|a| a.0.clone()).collect(),
+                            url: p.url,
+                            action_urls: p.actions.into_iter().map(|a| a.1).collect(),
+                        })
+                    });
+                    items.extend(item.clone());
+                }
+                items.sort_by_key(|i| std::cmp::Reverse(i.time));
+                for i in &items {
+                    apps.entry(i.app.clone()).or_insert_with(|| app_info(&i.app));
+                }
+                if images.len() > 200 {
+                    images.clear();
+                }
+                let used: HashMap<&String, &App> = apps.iter().filter(|(k, _)| items.iter().any(|i| &i.app == *k)).collect();
+                publish(&app, "notifications", &json!({ "items": items, "apps": used }));
+                *ITEMS.lock().unwrap() = items;
             }
             // Micro et caméra : toutes les secondes.
             if tick % 2 == 0 {
@@ -796,9 +891,71 @@ pub fn start(app: AppHandle) {
                 BANNERS.store(true, Relaxed);
             }
             tick += 1;
-            std::thread::sleep(TICK);
+            std::thread::park_timeout(TICK);
         }
     });
+    if let Ok(t) = thread {
+        let _ = READER.set(t.thread().clone());
+    }
+}
+
+// ======================================================================= messages Teams
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Liste changée : publiée sans attendre le prochain tour.
+fn refresh() {
+    DIRTY.store(true, Relaxed);
+    if let Some(t) = READER.get() {
+        t.unpark();
+    }
+}
+
+/// Message lu dans une fenêtre de Teams : il suit le même chemin qu'une notification de Windows.
+pub fn teams_message(title: String, body: String, image: Option<String>) -> i64 {
+    let id = TEAMS_ID.fetch_sub(1, Relaxed) - 1;
+    let item = Item {
+        id,
+        app: TEAMS.into(),
+        title,
+        body,
+        attribution: String::new(),
+        image,
+        time: now_ms(),
+        sticky: false,
+        native: false,
+        actions: Vec::new(),
+        url: None,
+        action_urls: Vec::new(),
+    };
+    let mut list = TEAMS_ITEMS.lock().unwrap();
+    list.insert(0, item);
+    list.truncate(TEAMS_MAX);
+    drop(list);
+    refresh();
+    id
+}
+
+/// Photo de l'expéditeur, lue juste après le message.
+pub fn teams_photo(id: i64, image: String) {
+    if let Some(i) = TEAMS_ITEMS.lock().unwrap().iter_mut().find(|i| i.id == id) {
+        i.image = Some(image);
+    }
+    refresh();
+}
+
+/// Teams est au premier plan : ses messages sont lus, ils quittent le volet. Les tout derniers restent, le
+/// temps de s'afficher (Teams prévient aussi d'un message d'une autre conversation). Vrai si la liste a changé.
+fn teams_seen() -> bool {
+    let mut list = TEAMS_ITEMS.lock().unwrap();
+    if list.is_empty() || !crate::teams::in_front() {
+        return false;
+    }
+    let before = list.len();
+    let limit = now_ms() - 10_000;
+    list.retain(|i| i.time > limit);
+    list.len() != before
 }
 
 // ======================================================================= commandes
@@ -806,9 +963,27 @@ fn find(id: i64) -> Option<Item> {
     ITEMS.lock().unwrap().iter().find(|i| i.id == id).cloned()
 }
 
+fn dismissed_file() -> std::path::PathBuf {
+    crate::config::path().with_file_name("dismissed.json")
+}
+
+fn dismissed_load() -> HashSet<(i64, i64)> {
+    std::fs::read_to_string(dismissed_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
 fn dismiss(ids: &[i64]) {
-    DISMISSED.lock().unwrap().get_or_insert_with(HashSet::new).extend(ids);
-    DIRTY.store(true, Relaxed);
+    TEAMS_ITEMS.lock().unwrap().retain(|i| !ids.contains(&i.id));
+    let gone: Vec<(i64, i64)> =
+        ITEMS.lock().unwrap().iter().filter(|i| i.id > 0 && ids.contains(&i.id)).map(|i| (i.id, i.time)).collect();
+    if !gone.is_empty() {
+        let mut lock = DISMISSED.lock().unwrap();
+        let set = lock.get_or_insert_with(HashSet::new);
+        set.extend(gone);
+        let limit = now_ms() - DISMISSED_MS;
+        set.retain(|d| d.1 > limit);
+        let _ = std::fs::write(dismissed_file(), serde_json::to_string(set).unwrap_or_default());
+    }
+    refresh();
 }
 
 /// Ouvre ce dont parle la notification : son adresse, sinon l'application.
@@ -816,10 +991,22 @@ fn dismiss(ids: &[i64]) {
 pub fn notif_open(id: i64) {
     let Some(item) = find(id) else { return };
     match &item.url {
+        // Message Teams : la conversation si sa fenêtre est encore là, sinon Teams.
+        _ if id < 0 => crate::teams::open_message(id),
         Some(url) => sys::open(url),
-        None => sys::open(&format!("{}{}", crate::pins::APPS, item.app)),
+        None => open_app(&item.app),
     }
     dismiss(&[id]);
+}
+
+/// Ouvre une application par son identifiant.
+fn open_app(aumid: &str) {
+    sys::open(&format!("{}{aumid}", crate::pins::APPS));
+}
+
+/// Teams, ramené devant.
+pub fn open_teams() {
+    open_app(TEAMS);
 }
 
 #[tauri::command]

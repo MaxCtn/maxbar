@@ -706,8 +706,13 @@ const island = {
   mode: 'hidden', expanded: false, peek: false, peekTimer: 0, toast: null, toastTimer: 0, toastW: 280, shapeTimer: 0,
   callAcked: 0, callBusy: false, timerDone: 0, liveTimer: 0,
 };
-/** Notifications : dernière vue (`seen`, pour ne pas ressortir les anciennes), non lues, file de l'îlot. */
-const notes = { seen: -1, unread: 0, queue: [], cur: null, timer: 0, hover: false, local: 0, shown: new Map() };
+/** Notifications : déjà vues (`known`, null avant la première liste), non lues, file de l'îlot. */
+const notes = { known: null, unread: 0, queue: [], cur: null, timer: 0, hover: false, local: 0, shown: new Map() };
+/** Au-delà, une notification ne surgit plus : elle attend dans le volet. */
+const FRESH_MS = 60_000;
+/** Windows peut redonner le numéro d'une notification retirée : l'heure d'arrivée les distingue. */
+const noteId = (i) => `${i.id}:${i.time}`;
+const isFresh = (i) => i.local || Date.now() - i.time < FRESH_MS;
 let lastTrack = null;
 let lastRatio = 0;
 
@@ -906,32 +911,45 @@ function ago(ms) {
 
 function onNotifications() {
   const items = S.notifications?.items || [];
-  const max = items.reduce((m, i) => Math.max(m, i.id), 0);
+  const listed = new Map(items.map((i) => [noteId(i), i]));
+  const known = notes.known;
+  const arrived = items.filter((i) => !known?.has(noteId(i)));
+  notes.known = new Set([...(known && known.size < 500 ? known : []), ...listed.keys()]);
   // Premier passage : ce qui attend déjà dans Windows ne surgit pas.
-  if (notes.seen < 0) {
-    notes.seen = max;
+  if (!known) {
     renderNotifBadge();
     return;
   }
-  const ids = new Set(items.map((i) => i.id));
   // Retirées ailleurs (centre de notifications, volet, autre barre) : elles quittent la file.
-  notes.queue = notes.queue.filter((a) => a.local || ids.has(a.id));
-  if (notes.cur && !notes.cur.local && !ids.has(notes.cur.id)) endAlert();
-  const fresh = items.filter((i) => i.id > notes.seen).sort((a, b) => a.id - b.id);
-  notes.seen = Math.max(notes.seen, max);
+  notes.queue = notes.queue.map((a) => (a.local ? a : listed.get(noteId(a)))).filter(Boolean);
+  if (notes.cur && !notes.cur.local) {
+    const now = listed.get(noteId(notes.cur));
+    if (!now) endAlert();
+    else if (now.image !== notes.cur.image) { notes.cur = now; renderAlert(); }
+  }
+  // Seules celles qui viennent d'arriver surgissent : une ancienne qui réapparaît dans la liste (base de
+  // Windows relue après un échec, notification rendue par Windows) reste dans le volet.
+  const fresh = arrived.filter(isFresh).sort((a, b) => a.time - b.time);
   if (fresh.length) {
     notes.unread += fresh.length;
-    // Une appli qui répète la même notification (Dolby, mises à jour...) ne surgit qu'une fois par quart d'heure.
+    // Une appli qui répète la même notification (Dolby, mises à jour...) ne surgit qu'une fois par quart
+    // d'heure. Pas les messages Teams (numéros négatifs, teams.rs) : deux « ok » sont deux messages.
     const now = Date.now();
     const loud = fresh.filter((i) => {
       const k = noteKey(i);
       const last = notes.shown.get(k);
       notes.shown.set(k, now);
-      return !last || now - last > 15 * 60_000;
+      return i.id < 0 || !last || now - last > 15 * 60_000;
     });
-    const mine = loud.filter(alertHere);
+    // `native` : Windows affiche sa propre bannière (antivirus, gestion du PC).
+    const mine = loud.filter((i) => !i.native && alertHere(i));
     if (mine.length && !S.config?.quiet && S.config?.island_notifications !== false) {
       notes.queue.push(...mine);
+      // Un rappel resté ouvert laisse passer les messages, puis revient.
+      if (notes.cur?.sticky && !notes.hover && mine.some((i) => !i.sticky)) {
+        notes.queue.push(notes.cur);
+        notes.cur = null;
+      }
       nextAlert();
     }
   }
@@ -946,8 +964,11 @@ function localAlert(a) {
 }
 
 function nextAlert() {
+  // Restée trop longtemps dans la file (souris sur une autre, rafale) : elle attend dans le volet.
+  notes.queue = notes.queue.filter((a) => a.sticky || isFresh(a));
   if (notes.cur || !notes.queue.length) return renderAlertCount();
-  notes.cur = notes.queue.shift();
+  const i = Math.max(0, notes.queue.findIndex((a) => !a.sticky));
+  [notes.cur] = notes.queue.splice(i, 1);
   renderAlert();
   layoutIsland();
   armAlert();
